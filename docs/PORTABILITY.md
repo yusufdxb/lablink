@@ -21,8 +21,8 @@ validation, sites, host-key pinning and trust, identity-attack handling,
 `status`, `devices`, `inspect`, `resolve`, `ssh`, `exec` (including piped
 stdin), `trust`, `forget`, `doctor`, `version`, and the daemon's
 monitoring, scanning and startup on the networks you allow. The security
-model is the same as on Linux: it lives in the generic code. **Not yet
-verified:** file transfers (the SFTP test binary aborts on macOS, see
+model is the same as on Linux: it lives in the generic code. File
+transfers are the exception: the SFTP test binary aborts on macOS (see
 below).
 
 **Does not work, or works partly:**
@@ -38,10 +38,10 @@ below).
 | Completion | bash completion is generated, but its end-to-end test fails with macOS bash 3.2 | see below |
 
 **Known test failures on macOS** (first run of the `macos` job; these are
-reported, not hidden, and each needs its own fix). Until they are fixed the
+listed here, and each needs its own fix). Until they are fixed the
 `macos` job runs with `continue-on-error`: it still shows red on every run,
 but does not fail the workflow. Remove `continue-on-error` when the last one
-is fixed. **File transfers on macOS are unverified** until #67 is fixed.
+is fixed. File transfers on macOS depend on the fix for #67.
 
 - `lablink-cli`: four `update_*` tests (they expect the Linux updater; on
   macOS `lablink update` refuses by design), `bash_script_end_to_end`

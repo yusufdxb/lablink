@@ -78,7 +78,7 @@ A daemon integration test covers three things: the selected key persists across 
 - the device reaches GREEN with SSH authentication `ok`;
 - the friendly name is saved.
 
-The robot is a container, not hardware, and its password is a throwaway fixture value.
+The robot is a container, not hardware, and its password is a fixture value.
 
 ## Not covered
 
