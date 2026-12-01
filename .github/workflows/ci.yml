@@ -84,9 +84,12 @@ jobs:
   # files/fs.rs renameatx_np) and the CLI and daemon on top of them. The GUI
   # and the Linux-only setup paths are not covered here.
   macos:
-    # Known macOS test failures are tracked in docs/PORTABILITY.md (#67-#73).
-    # Remove continue-on-error once they are fixed.
-    continue-on-error: true
+    # Known macOS test failures are skipped by name in the test step below
+    # instead of marking the whole job continue-on-error, so any other
+    # macOS failure still fails CI. The tests themselves are kept and still
+    # run on Linux. Tracked in docs/PORTABILITY.md and issues #67-#73
+    # (https://github.com/yusufdxb/lablink/issues/67 through /issues/73).
+    # Drop each --skip when its issue is fixed.
     timeout-minutes: 60
     runs-on: macos-15
     steps:
@@ -96,7 +99,23 @@ jobs:
       - run: rustup toolchain install && rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon --all-targets
-      - run: cargo test --locked --no-fail-fast -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon
+      - run: >-
+          cargo test --locked --no-fail-fast
+          -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon
+          --
+          --skip changed_trust_and_daemon_ambiguity_stop_transfers
+          --skip update_check_reports_a_newer_release_without_running_it
+          --skip update_check_when_up_to_date
+          --skip update_refuses_an_installer_without_a_release
+          --skip update_runs_the_installer_with_bash_and_returns_its_exit_code
+          --skip bash_script_end_to_end
+          --skip exec_with_a_terminal_stdin_does_not_forward_or_hang
+          --skip a_hop_that_leaves_a_process_behind_leaks_nothing
+          --skip signals_to_parent_kill_the_owned_group_and_preserve_status
+          --skip metrics::tests::proc_stats_readable
+          --skip no_runaway_task_creation
+          --skip monitor::tests::via_command_runs_in_a_real_shell
+          --skip a_configuration_on_a_pipe_is_refused
 
   dependencies:
     timeout-minutes: 60
