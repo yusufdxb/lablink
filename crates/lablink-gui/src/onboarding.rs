@@ -35,6 +35,8 @@ enum Event {
     Pinned(Result<TrustReport, String>),
     Progress(Progress),
     TerminalDone(Progress, Option<PathBuf>),
+    /// The terminal never ran the helper; the text says why.
+    TerminalFailed(String),
     Saved(Result<(), String>),
 }
 
@@ -271,9 +273,9 @@ impl Onboarding {
                 &socket,
                 session.path(),
             )?;
-            Ok::<_, String>((session, cmd))
+            Ok::<_, String>((session, terminal, cmd))
         })();
-        let (session, mut cmd) = match r {
+        let (session, terminal, cmd) = match r {
             Ok(r) => r,
             Err(e) => {
                 self.error = Some(e);
@@ -286,43 +288,15 @@ impl Onboarding {
         self.page = Page::Authentication;
         self.error = None;
         std::thread::spawn(move || {
-            let result = (|| -> Result<Progress, String> {
-                let mut child = cmd
-                    .spawn()
-                    .map_err(|_| "Could not open the authentication terminal.".to_string())?;
-                let deadline = Instant::now() + Duration::from_secs(16 * 60);
-                let mut previous = Progress::Waiting;
-                loop {
-                    if cancel.load(Ordering::Acquire) || Instant::now() > deadline {
-                        session.cancel();
-                    }
-                    if let Some(p) = session.progress() {
-                        if p != previous {
-                            previous = p;
-                            let _ = tx.send(Event::Progress(p));
-                            ctx.request_repaint();
-                        }
-                    }
-                    if child
-                        .try_wait()
-                        .map_err(|_| "Cannot monitor the terminal.".to_string())?
-                        .is_some()
-                    {
-                        // A success record, rather than the terminal emulator's
-                        // exit status, proves that both installation and test ran.
-                        return Ok(session
-                            .progress()
-                            .filter(|p| p.finished())
-                            .unwrap_or(Progress::Cancelled));
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            })();
-            let progress = result.unwrap_or(Progress::Unavailable);
-            let _ = tx.send(Event::TerminalDone(
-                progress,
-                setup::generated_identity(session.path()),
-            ));
+            let report = |p| {
+                let _ = tx.send(Event::Progress(p));
+                ctx.request_repaint();
+            };
+            let done = match run_terminal(cmd, &terminal, &session, &cancel, report) {
+                Ok(p) => Event::TerminalDone(p, setup::generated_identity(session.path())),
+                Err(e) => Event::TerminalFailed(e),
+            };
+            let _ = tx.send(done);
             ctx.request_repaint();
         });
     }
@@ -366,6 +340,10 @@ impl Onboarding {
                         self.page = Page::Key;
                         self.error = Some(p.message().into());
                     }
+                }
+                Event::TerminalFailed(e) => {
+                    self.page = Page::Key;
+                    self.error = Some(e);
                 }
                 Event::Saved(r) => match r {
                     Ok(()) => {
@@ -567,10 +545,60 @@ pub fn can_confirm(p: &TrustReport, independently_verified: bool) -> bool {
     independently_verified && !p.scanned.is_empty() && !pins_conflict(p)
 }
 
+/// Run the authentication terminal until it closes, reporting progress.
+/// `Err` means it never ran the helper, with the emulator's own diagnostic.
+fn run_terminal(
+    mut cmd: std::process::Command,
+    terminal: &str,
+    session: &Session,
+    cancel: &AtomicBool,
+    report: impl Fn(Progress),
+) -> Result<Progress, String> {
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| "Could not open the authentication terminal.".to_string())?;
+    let stderr = term::collect_stderr(&mut child);
+    let deadline = Instant::now() + Duration::from_secs(16 * 60);
+    let mut previous = Progress::Waiting;
+    loop {
+        if cancel.load(Ordering::Acquire) || Instant::now() > deadline {
+            session.cancel();
+        }
+        if let Some(p) = session.progress() {
+            if p != previous {
+                previous = p;
+                report(p);
+            }
+        }
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|_| "Cannot monitor the terminal.".to_string())?
+        {
+            let progress = session.progress();
+            // Still waiting: the helper never started. GNOME Terminal exits 0
+            // even when it refuses to open a window.
+            if progress == Some(Progress::Waiting) {
+                let text = stderr
+                    .recv_timeout(Duration::from_millis(500))
+                    .unwrap_or_default();
+                term::judge_exit(terminal, Ok(status), &text)
+                    .map_err(|e| format!("Could not open the authentication terminal: {e}"))?;
+            }
+            // A success record, rather than the terminal emulator's
+            // exit status, proves that both installation and test ran.
+            return Ok(progress
+                .filter(|p| p.finished())
+                .unwrap_or(Progress::Cancelled));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use lablink_core::model::KeyView;
+    use std::path::Path;
     fn report() -> TrustReport {
         TrustReport {
             schema_version: 1,
@@ -644,6 +672,52 @@ mod tests {
             assert_eq!(w.site.as_deref(), Some("home"));
             assert_eq!(w.device.as_deref(), Some("home/device"));
         }
+    }
+    /// Issue #28: GNOME Terminal refuses to open a window but exits 0; the
+    /// wizard says why instead of "cancelled". A window closed without an
+    /// error is still a cancellation.
+    #[test]
+    fn a_terminal_that_never_opened_shows_its_diagnostic() {
+        use std::os::unix::fs::PermissionsExt;
+        let run = |script: &str| {
+            let plan = Plan {
+                device: "home/device".into(),
+                username: "ops".into(),
+                fingerprints: vec![format!("SHA256:{}", "A".repeat(43))],
+                identity: None,
+                generate_consent: true,
+            };
+            let session = Session::new(&plan).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let fake = dir.path().join("gnome-terminal");
+            std::fs::write(&fake, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let fake = fake.to_str().unwrap();
+            let cmd = term::onboarding_command(
+                fake,
+                Path::new("/bin/true"),
+                Path::new("/nonexistent/socket"),
+                session.path(),
+            )
+            .unwrap();
+            run_terminal(cmd, fake, &session, &AtomicBool::new(false), |_| {})
+        };
+        let err =
+            run("echo '# Error creating terminal: Failed to get screen from object path /x' >&2")
+                .unwrap_err();
+        assert!(
+            err.contains("Failed to get screen from object path"),
+            "{err}"
+        );
+        assert!(run("exit 3").unwrap_err().contains("exited with"));
+        assert_eq!(run("exit 0"), Ok(Progress::Cancelled));
+
+        let mut w = Onboarding::new(None, Some("home".into()));
+        w.page = Page::Authentication;
+        w.tx.send(Event::TerminalFailed(err.clone())).unwrap();
+        w.events();
+        assert_eq!(w.page, Page::Key);
+        assert_eq!(w.error, Some(err));
     }
     #[test]
     fn preview_pin_and_save_failures_do_not_skip_required_stages() {

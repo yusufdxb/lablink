@@ -18,6 +18,13 @@ All notable changes are listed here. The format follows
   `--check` still reports. Any hold file holds, including one written by hand
   or one that cannot be parsed.
 
+### Fixed
+
+- Desktop app, SSH onboarding: the authentication terminal no longer inherits
+  a stale GNOME Terminal screen, and a terminal that does not open shows its
+  own error instead of "cancelled" ("Open in terminal" was fixed in the same
+  way before) ([#28](https://github.com/yusufdxb/lablink/issues/28)).
+
 ## [0.4.4] - 2026-11-25
 
 ### Behaviour changes
