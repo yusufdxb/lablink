@@ -39,6 +39,9 @@ All notable changes are listed here. The format follows
 - `lablink update --check` works on macOS: it only reads the latest release's
   version. `lablink update` itself still refuses there
   ([#68](https://github.com/yusufdxb/lablink/issues/68)).
+- Devices behind a gateway that has no `timeout` command, such as a Mac: the
+  SSH port check works instead of always ending in "command not found"
+  ([#72](https://github.com/yusufdxb/lablink/issues/72)).
 
 ## [0.4.4] - 2026-11-25
 

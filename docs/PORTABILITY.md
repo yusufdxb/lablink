@@ -40,8 +40,6 @@ The security model is the same as on Linux: it lives in the generic code.
 skips these tests by name, so any other macOS failure still fails CI. Drop a
 `--skip` in `.github/workflows/ci.yml` when its issue is fixed.
 
-- `lablink-daemon`: `via_command_runs_in_a_real_shell` (the gateway command
-  exits 127 on macOS). Issue #72.
 - `lablink-daemon`: `a_configuration_on_a_pipe_is_refused` (a pipe on macOS is
   group-writable by group 20, so `lablinkd --config /dev/stdin` is refused by
   the trusted-path check: configuration on a pipe does not work on macOS).

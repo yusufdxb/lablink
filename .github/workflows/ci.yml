@@ -103,7 +103,6 @@ jobs:
           cargo test --locked --no-fail-fast
           -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon
           --
-          --skip monitor::tests::via_command_runs_in_a_real_shell
           --skip a_configuration_on_a_pipe_is_refused
 
   dependencies:
