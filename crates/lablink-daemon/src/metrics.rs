@@ -48,7 +48,8 @@ pub fn add(c: &AtomicU64, n: u64) {
     c.fetch_add(n, Ordering::Relaxed);
 }
 
-/// Process statistics from /proc/self.
+/// Process statistics from /proc/self. Every field is `None` ("unavailable")
+/// on systems without it, such as macOS.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ProcStats {
     pub rss_kib: Option<u64>,
@@ -127,6 +128,12 @@ mod tests {
     #[test]
     fn proc_stats_readable() {
         let s = super::proc_stats();
+        if !cfg!(target_os = "linux") {
+            // Issue #71: no /proc. Unavailable, never a made-up zero.
+            assert_eq!(s, super::ProcStats::default());
+            assert!(super::heap_stats().is_none());
+            return;
+        }
         assert!(s.rss_kib.unwrap() > 0);
         assert!(s.threads.unwrap() >= 1);
         assert!(s.open_fds.unwrap() >= 3);
