@@ -102,7 +102,7 @@ pass "fresh machine" "$base with the previous release's prerequisites, three syn
 # ---- the old release ---------------------------------------------------------
 docker cp "$old_deb" "$desk:$xfer/old.deb"
 docker cp "$deb" "$desk:$xfer/new.deb"
-docker exec "$desk" bash -c "apt-get update -qq && apt-get install -y -qq $xfer/old.deb" > "$out/apt-install-old.log" 2>&1 \
+docker exec "$desk" bash -c "apt-retry $xfer/old.deb" > "$out/apt-install-old.log" 2>&1 \
     || fail "install old" "apt-get install failed, see apt-install-old.log"
 [ "$(out_of 'lablink version 2>/dev/null' | head -1 | awk '{print $2}')" = "$old_version" ] || fail "install old" "wrong version"
 pass "install old" "$(basename "$old_deb") via apt"

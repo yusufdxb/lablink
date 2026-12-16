@@ -4,9 +4,8 @@
 ARG BASE=ubuntu:24.04
 FROM ${BASE}
 ENV DEBIAN_FRONTEND=noninteractive
-# Ubuntu mirrors sometimes drop or stall a download: retry instead of failing.
-RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' > /etc/apt/apt.conf.d/80-retries
-RUN apt-get update && apt-get install -y --no-install-recommends \
+COPY apt-retry /usr/local/bin/
+RUN apt-retry --no-install-recommends \
         systemd systemd-sysv dbus dbus-user-session sudo bash-completion \
         ca-certificates iproute2 iputils-ping procps xvfb xdotool x11-apps libgl1-mesa-dri \
     && rm -rf /var/lib/apt/lists/* \
