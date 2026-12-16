@@ -198,7 +198,7 @@ mod tests {
             Target::Ip("fd7a:115c::1".parse().unwrap())
         );
         assert_eq!(
-            Target::parse("Orin.tail1234.ts.net.").unwrap(),
+            Target::parse("Jetson-A.tail1234.ts.net.").unwrap(),
             Target::Host("jetson-a.tail1234.ts.net".into())
         );
         for bad in [
