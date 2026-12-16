@@ -101,7 +101,7 @@ jobs:
       - run: cargo build --locked -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon --all-targets
       - run: >-
           cargo test --locked --no-fail-fast
-          -p lablink-core -p lablink-ssh -p lablink-cli -p lablink-daemon
+          -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon
           --
           --skip update_check_reports_a_newer_release_without_running_it
           --skip update_check_when_up_to_date
@@ -116,14 +116,6 @@ jobs:
           --skip no_runaway_task_creation
           --skip monitor::tests::via_command_runs_in_a_real_shell
           --skip a_configuration_on_a_pipe_is_refused
-      # tests/sftp.rs is left out on macOS (#67): its shared fake daemon hits
-      # WouldBlock on an accepted socket and aborts the whole test binary, so
-      # no single --skip helps. Every other lablink-files target runs. Add new
-      # lablink-files test targets here; restore `-p lablink-files` above once
-      # #67 is fixed.
-      - run: >-
-          cargo test --locked --no-fail-fast -p lablink-files
-          --lib --test compatibility --test preferences_umask --test safety
 
   dependencies:
     timeout-minutes: 60
