@@ -34,7 +34,7 @@ The security model is the same as on Linux: it lives in the generic code.
 | Discovery: site hints | no Wi-Fi SSID and no gateway MAC from `/proc`; site detection has fewer signals and may stay UNKNOWN where Linux would be ACTIVE | `lablink-platform` reads `/proc` and wireless extensions |
 | Daemon metrics | `lablink metrics` has no process memory, thread, descriptor or CPU figures: `?` in text, `null` in JSON; everything else is reported | read from `/proc/self` |
 | Desktop app | not built or tested by CI on macOS; "Open in terminal" knows only Linux terminals | `lablink-gui::term` |
-| Completion | bash completion is generated, but its end-to-end test fails with macOS bash 3.2 | see below |
+| Completion | works with the system bash 3.2, but words appear in alphabetical order | `complete -o nosort` needs bash 4.4 |
 
 **Known test failures on macOS** (each needs its own fix). The `macos` job
 skips these tests by name, so any other macOS failure still fails CI. Drop a
@@ -42,8 +42,6 @@ skips these tests by name, so any other macOS failure still fails CI. Drop a
 
 - `lablink-cli`: four `update_*` tests (they expect the Linux updater; on
   macOS `lablink update` refuses by design). Issue #68.
-- `lablink-cli`: `bash_script_end_to_end` (completion under the system bash
-  3.2). Issue #69.
 - `lablink-daemon`: `via_command_runs_in_a_real_shell` (the gateway command
   exits 127 on macOS). Issue #72.
 - `lablink-daemon`: `a_configuration_on_a_pipe_is_refused` (a pipe on macOS is

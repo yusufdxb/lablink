@@ -27,6 +27,12 @@ All notable changes are listed here. The format follows
   `--check` still reports. Any hold file holds, including one written by hand
   or one that cannot be parsed.
 
+### Fixed
+
+- Bash completion works with bash 3.2 (the macOS system bash): it used
+  `mapfile` and `complete -o nosort`, which bash 3.2 does not have, so nothing
+  was completed ([#69](https://github.com/yusufdxb/lablink/issues/69)).
+
 ## [0.4.4] - 2026-11-25
 
 ### Behaviour changes
