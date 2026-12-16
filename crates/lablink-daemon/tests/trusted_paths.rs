@@ -222,6 +222,40 @@ fn a_configuration_on_a_pipe_is_refused() {
     );
 }
 
+/// Issue #73: the same refusal whatever the pipe's permissions are, with no
+/// advice to chmod it. An untrusted regular file is still refused for its mode.
+#[test]
+fn a_pipe_is_refused_for_being_a_pipe_not_for_its_mode() {
+    let t = tempfile::tempdir().unwrap();
+    let check = |p: &Path| {
+        let o = daemon(
+            t.path(),
+            &["--config", p.to_str().unwrap(), "--check-config"],
+            10,
+        )
+        .expect("--check-config exits");
+        assert!(!o.status.success(), "{o:?}");
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let fifo = t.path().join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    for mode in [0o600, 0o620, 0o666] {
+        chmod(&fifo, mode);
+        let err = check(&fifo);
+        assert!(err.contains("it is a pipe, not a file"), "{mode:o}: {err}");
+        assert!(!err.contains("chmod"), "{mode:o}: {err}");
+    }
+    let file = t.path().join("config.yaml");
+    std::fs::write(&file, "ssh:\n  binary: /bin/true\n").unwrap();
+    chmod(&file, 0o666);
+    let err = check(&file);
+    assert!(err.contains("writable by every user"), "{err}");
+}
+
 fn private_state(t: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let cfg = t.join("config.yaml");
     std::fs::write(&cfg, "").unwrap();

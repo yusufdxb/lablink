@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 const FAKE_SSH: &str = r#"#!/bin/sh
 # Fake OpenSSH client for tests: record argv, then run the "remote" command locally.
 printf '%s\n' "$@" > "$FAKE_SSH_ARGS"
+# A `bin` directory beside this script shadows the host's programs.
+PATH="${0%/*}/bin:$PATH"
 if [ -n "$FAKE_SSH_FAIL" ]; then echo "$FAKE_SSH_FAIL" >&2; exit 255; fi
 # Like OpenSSH, -n (among the options before --) means stdin is /dev/null.
 n=; for a; do [ "$a" = -- ] && break; [ "$a" = -n ] && n=1; done
@@ -690,8 +692,14 @@ fn exec_with_a_terminal_stdin_does_not_forward_or_hang() {
         env!("CARGO_BIN_EXE_lablink")
     );
     let mut c = Command::new("script");
-    c.args(["-qec", &cmd, "/dev/null"])
-        .env("NO_COLOR", "1")
+    // util-linux takes the command with -c; the BSD `script` of macOS takes
+    // it as arguments after the typescript file.
+    if cfg!(target_os = "macos") {
+        c.args(["-q", "/dev/null", "/bin/sh", "-c", &cmd]);
+    } else {
+        c.args(["-qec", &cmd, "/dev/null"]);
+    }
+    c.env("NO_COLOR", "1")
         .env("LABLINK_CONFIG", "/nonexistent/lablink/config.yaml")
         .env("LABLINK_SOCKET", &e.daemon.socket)
         .env("FAKE_SSH_ARGS", &e.args_file)
@@ -1161,9 +1169,27 @@ fn a_path_in_an_error_cannot_forge_lines_or_drive_the_terminal() {
     );
 }
 
+/// Make the "remote" `df` report this use, whatever the host's disk holds.
+fn fake_df(e: &Env, used_pct: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = e._dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let df = bin.join("df");
+    std::fs::write(
+        &df,
+        format!(
+            "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho '/dev/fixture 100 {used_pct} {} {used_pct}% /'\n",
+            100 - used_pct
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&df, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[test]
 fn doctor_runs_read_only_checks_through_the_exec_path() {
     let e = setup("");
+    fake_df(&e, 42);
     wait_color(&e, "jetson-a", "green");
     let cfg = e._dir.path().join("doctor.yaml");
     // The fake ssh runs the remote script locally: `disk` passes, `jetson_gpu`
@@ -1207,7 +1233,7 @@ fn doctor_runs_read_only_checks_through_the_exec_path() {
     assert!(d["checks"][1]["detail"]
         .as_str()
         .unwrap()
-        .ends_with("% used"));
+        .ends_with("42% used"));
     assert!(d["checks"][2]["detail"]
         .as_str()
         .unwrap()
@@ -1233,6 +1259,17 @@ fn doctor_runs_read_only_checks_through_the_exec_path() {
     let text = String::from_utf8_lossy(&o.stdout);
     assert!(text.starts_with("LAB READY\n\njetson-a"), "{text}");
     assert!(text.contains("  SSH        OK\n  Disk       OK "), "{text}");
+    // The same check on a full disk is red.
+    fake_df(&e, 100);
+    let o = lablink(Some(&e), &["doctor", "jetson-a", "--json", "--config", c]);
+    assert_eq!(code(&o), exit::STATUS_RED);
+    let disk = &json(&o)["devices"][0]["checks"][1];
+    assert_eq!(disk["id"], "disk");
+    assert_eq!(disk["status"], "fail");
+    assert!(
+        disk["detail"].as_str().unwrap().ends_with("100% used"),
+        "{disk}"
+    );
     // Unknown device and a bad config.
     let o = lablink(Some(&e), &["doctor", "nosuch", "--config", c]);
     assert_eq!(code(&o), exit::DEVICE_NOT_FOUND);
@@ -1419,6 +1456,18 @@ fn offline_lablink(dir: &Path, args: &[&str]) -> Command {
 
 const FIXTURE_INSTALLER: &str = "main() {\n    readonly RELEASE_VERSION='99.0.0'\n    printf '%s\\n' ran \"$@\" > \"$UPDATE_FIXTURE_OUT\"\n    exit 7\n}\nmain \"$@\"\n";
 
+/// Off Linux, `lablink update` without `--check` refuses (issue #68): exit 1,
+/// the documented message, and the installer never runs.
+fn assert_update_unsupported(o: &Output, ran: &Path) {
+    assert_eq!(code(o), exit::FAILURE, "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("supports Linux (Ubuntu) only"), "{err}");
+    assert!(
+        !ran.exists(),
+        "a refused update must never run the installer"
+    );
+}
+
 #[test]
 fn update_check_reports_a_newer_release_without_running_it() {
     let (o, ran, _d) = update_with(FIXTURE_INSTALLER, &["--check"]);
@@ -1437,6 +1486,13 @@ fn update_check_when_up_to_date() {
 
 #[test]
 fn update_runs_the_installer_with_bash_and_returns_its_exit_code() {
+    if !cfg!(target_os = "linux") {
+        for args in [&[][..], &["--migrate"][..]] {
+            let (o, ran, _d) = update_with(FIXTURE_INSTALLER, args);
+            assert_update_unsupported(&o, &ran);
+        }
+        return;
+    }
     let (o, ran, _d) = update_with(FIXTURE_INSTALLER, &[]);
     assert_eq!(code(&o), 7, "{o:?}");
     assert_eq!(std::fs::read_to_string(&ran).unwrap(), "ran\n");
@@ -1447,7 +1503,14 @@ fn update_runs_the_installer_with_bash_and_returns_its_exit_code() {
 
 #[test]
 fn update_refuses_an_installer_without_a_release() {
+    let (o, ran, _d) = update_with("echo nothing\n", &["--check"]);
+    assert_eq!(code(&o), 1, "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("names no release"));
+    assert!(!ran.exists());
     let (o, ran, _d) = update_with("echo nothing\n", &[]);
+    if !cfg!(target_os = "linux") {
+        return assert_update_unsupported(&o, &ran);
+    }
     assert_eq!(code(&o), 1, "{o:?}");
     assert!(String::from_utf8_lossy(&o.stderr).contains("names no release"));
     assert!(!ran.exists());
@@ -1498,6 +1561,9 @@ fn update_hold_refuses_until_unhold() {
         .unwrap();
     assert_eq!(code(&o), 0, "{o:?}");
     let (o, ran) = update_in(d.path(), FIXTURE_INSTALLER, &[]);
+    if !cfg!(target_os = "linux") {
+        return assert_update_unsupported(&o, &ran);
+    }
     assert_eq!(code(&o), 7, "fixture installer's own exit code: {o:?}");
     assert!(ran.exists(), "after --unhold the installer runs again");
 }
