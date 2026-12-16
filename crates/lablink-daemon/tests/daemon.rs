@@ -611,6 +611,22 @@ fn second_daemon_on_same_state_dir_is_refused() {
 
 #[test]
 fn no_runaway_task_creation() {
+    // Open files are counted for the whole process, and the other tests run in
+    // this one at the same time: measure in a process of its own.
+    if std::env::var_os("LABLINK_TEST_ALONE").is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "no_runaway_task_creation", "--nocapture"])
+            .env("LABLINK_TEST_ALONE", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let net = lab_with_jetson("10.9.0.31");
     for i in 0..5 {
@@ -654,6 +670,7 @@ fn no_runaway_task_creation() {
     }
     std::thread::sleep(Duration::from_millis(500));
     let m1: MetricsReport = d.client().call_typed(&Request::Metrics).unwrap();
+    println!("fds {:?} -> {:?}", m0.open_fds, m1.open_fds);
     // Long-lived: ipc, coordinator, persist, one monitor; plus this request's handler.
     assert!(
         m0.tokio_alive_tasks <= 8,
