@@ -74,6 +74,14 @@ The package also installs:
 | `/usr/share/icons/hicolor/<size>/apps/lablink.png` | App icon, 16 to 512 px |
 | `/usr/share/doc/lablink/` | License, notices, README and example config |
 
+## Configuration
+
+`~/.config/lablink/config.yaml` is optional to edit by hand: `lablink init`,
+`lablink site add` and the app write it, validate it first and keep the
+previous version as a backup. Unknown keys are rejected. A two-site example
+with every option is in [config/example.yaml](../config/example.yaml); check a
+file with `lablink check-config`.
+
 ## Upgrading an existing installation
 
 From LabLink 0.4.2 on, upgrade with:
@@ -89,7 +97,8 @@ verifies the release's SHA-256 checksum, installs the package with
 `sudo apt install`, and restarts your running `lablinkd` so the CLI and
 daemon match. It does nothing when you are already up to date.
 
-To keep a machine on its installed version, `lablink update --hold --reason
+To keep a machine on its installed version (not in 0.4.4; available from the
+next release), `lablink update --hold --reason
 TEXT`; `lablink update` and the installer then refuse (exit 7) until
 `lablink update --unhold`. See
 [AUTOMATION.md](AUTOMATION.md#pinning-a-version-version---require-update---hold).

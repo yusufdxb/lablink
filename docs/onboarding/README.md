@@ -5,7 +5,6 @@ Select **Connect securely…** beside a discovered device, or **Connect by IP ad
 After success, choose a friendly display name. The GUI prominently shows that name, along with the stable logical identifier allocated during preparation. The displayed `site/device` reference remains available for CLI use. Sites are separate: onboarding uses the explicitly selected active site and never replaces an existing host identity.
 
 - [Security review](SECURITY-REVIEW.md)
-- [Test results and coverage limits](TEST-RESULTS.md)
 - [GUI screenshots](screenshots/README.md)
 
 To work on onboarding, build with `cargo build -p lablink-cli -p lablink-gui -p lablink-daemon`. Keep the built `lablink` beside `lablink-gui`; onboarding deliberately does not fall back to an unrelated installed CLI when the development CLI is absent. The isolated test and screenshot harnesses exercise the flow locally without contacting an installed LabLink or real devices. The helper is an internal CLI command, hidden from normal help.

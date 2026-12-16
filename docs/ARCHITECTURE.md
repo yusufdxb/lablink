@@ -427,7 +427,7 @@ stays a general network/SSH device manager.
 ## Open items
 
 - Embedded terminal in the GUI: the GUI opens the system terminal emulator
-  running `lablink ssh <device>` instead (see the GUI section of the README).
+  running `lablink ssh <device>` instead (see [GUI.md](GUI.md)).
 - ICMPv6 echo is not implemented; IPv6 devices use TCP liveness. IPv6 ranges
   are never actively scanned.
 - Configuration reload requires a daemon restart (SIGHUP is logged and

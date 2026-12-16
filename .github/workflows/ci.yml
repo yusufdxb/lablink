@@ -78,7 +78,7 @@ jobs:
           key: msrv
       - run: cargo "+$MSRV" check --workspace --all-targets --locked
 
-  # macOS runs LabLink (a MacBook in the lab) but has no package, installer
+  # macOS can run the CLI and daemon but has no package, installer
   # or service management; see docs/PORTABILITY.md. This builds and tests the
   # crates that have macOS code paths (core/paths.rs ACL check,
   # files/fs.rs renameatx_np) and the CLI and daemon on top of them. The GUI
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-deny@0.20.2,cargo-audit@0.22.2
       - run: cargo deny check

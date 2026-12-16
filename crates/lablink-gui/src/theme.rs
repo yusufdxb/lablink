@@ -193,7 +193,7 @@ fn wants_query(w: &mut DesktopThemeWatch, focused: bool) -> bool {
 
 fn desktop_theme(ctx: &egui::Context, query: fn() -> Option<egui::Theme>) -> Option<egui::Theme> {
     use std::sync::atomic::Ordering;
-    let id = egui::Id::new("lablink-desktop-theme-watch");
+    let id = egui::Id::unique("lablink-desktop-theme-watch");
     let focused = ctx.input(|i| i.focused);
     let (watch, start) = ctx.data_mut(|d| {
         let w = d.get_temp_mut_or_insert_with(id, || DesktopThemeWatch {
@@ -372,7 +372,7 @@ mod window_theme_tests {
         let mut seen = None;
         let mut out = ctx.run_ui(input, |ui| seen = desktop_theme(ui.ctx(), counting_query));
         out.textures_delta.clear();
-        let id = egui::Id::new("lablink-desktop-theme-watch");
+        let id = egui::Id::unique("lablink-desktop-theme-watch");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while ctx
             .data(|d| d.get_temp::<DesktopThemeWatch>(id))

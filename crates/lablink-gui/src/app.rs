@@ -1473,7 +1473,7 @@ impl App {
             return;
         };
         let mut go = None;
-        let modal = egui::Modal::new(egui::Id::new("scan-once")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("scan-once")).show(ctx, |ui| {
             ui.set_max_width(460.0);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.heading(format!("Scan {} once?", o.cidr));
@@ -1520,7 +1520,7 @@ impl App {
             return;
         };
         let mut choice = None;
-        let modal = egui::Modal::new(egui::Id::new("remove-device")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("remove-device")).show(ctx, |ui| {
             ui.set_max_width(460.0);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.heading(format!("Remove {}?", dlg.title));
@@ -2576,7 +2576,7 @@ fn card(
         if ui
             .interact(
                 body.response.rect,
-                ui.id().with(("card", &d.id)),
+                ui.scope_id().with(("card", &d.id)),
                 egui::Sense::click(),
             )
             .clicked()

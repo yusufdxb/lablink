@@ -58,13 +58,9 @@ In CI, a `v*` tag also gets a Sigstore build-provenance attestation for the
 
 - Publish only what CI built for the tag (the `lablink-dist` artifact of
   that run), not files from a developer machine.
-- Create the public repository from a fresh single-branch clone of the
-  release branch, never by adding a public remote to a working repository
-  with other history.
-- Before announcing, enable private vulnerability reporting, secret
-  scanning with push protection and Dependabot alerts; set the default
-  workflow token to read-only and require approval for workflows from
-  outside contributors.
+- Keep enabled: private vulnerability reporting, secret
+  scanning with push protection, Dependabot alerts, a read-only default
+  workflow token and approval for workflows from outside contributors.
 - Protect `main` (no force pushes or deletion, changes through pull
   requests) and require these checks, which run on every pull request:
   `lint`, `test`, `dependencies`, `secrets`, `release`,
@@ -159,8 +155,8 @@ Rust wrapper.
       that section bumps the minor version before 1.0
       (`python3 scripts/check-compat.py` passes)
 - [ ] If the CHANGELOG entry has a `### Behaviour changes` section: search
-      the known callers (lab runbooks and preflights, agent instructions,
-      dependent repositories, `docs/` examples) for every changed command
+      the known callers (scripts and docs that call `lablink`, dependent
+      repositories, `docs/` examples) for every changed command
       and flag, and list in the release pull request each caller that is
       affected, with the search used. "None found" is a valid entry only with
       the search that found nothing. Affected callers that cannot be changed

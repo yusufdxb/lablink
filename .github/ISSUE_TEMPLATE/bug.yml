@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in LabLink does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please remove real hostnames, IP and MAC addresses, usernames and
+        fingerprints before you post. `lablink support-bundle` replaces them
+        with placeholders for you. Report security problems
+        [privately](https://github.com/yusufdxb/lablink/security/policy) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: The exact command or button, and the full message you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: LabLink version
+      description: Output of `lablink version`
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and desktop
+      placeholder: Ubuntu 24.04, GNOME on Wayland
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Output of `lablink doctor`, logs or a screenshot
+      description: Optional. Daemon log, `journalctl --user -u lablinkd -n 50`

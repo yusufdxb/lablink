@@ -26,6 +26,10 @@ The security model is the same as on Linux: it lives in the generic code.
 
 **Does not work, or works partly:**
 
+`lablink update --check`, Bash completion with bash 3.2 and `lablink update
+--hold` are fixed or new since 0.4.4: on macOS they work from the next release
+on.
+
 | Area | On macOS | Why |
 |---|---|---|
 | Installation and upgrade | no package; `lablink update --check` reports a newer release, but `lablink update` refuses ("supports Linux (Ubuntu) only") and so does the installer | the `.deb` and `install-linux.sh` are Linux-only |

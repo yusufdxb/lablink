@@ -369,7 +369,7 @@ impl Onboarding {
     ) -> bool {
         self.events();
         let mut close = false;
-        egui::Window::new("Connect a device securely").id(egui::Id::new("ssh_onboarding"))
+        egui::Window::new("Connect a device securely").id(egui::Id::unique("ssh_onboarding"))
             .collapsible(false).resizable(false).default_width(570.0).default_pos(egui::pos2(110.0, 90.0)).show(ctx, |ui| {
                 let current = match self.page {
                     Page::Details | Page::Finding => 0,

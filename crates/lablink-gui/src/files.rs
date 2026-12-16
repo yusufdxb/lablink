@@ -815,7 +815,7 @@ impl Files {
         };
         let mut confirm = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("desktop-drop")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("desktop-drop")).show(ctx, |ui| {
             ui.heading("Upload desktop files?");
             ui.label(format!("{} item(s) from this computer", drop.paths.len()));
             ui.strong(format!("Remote device: {}", drop.device));
@@ -1051,7 +1051,7 @@ impl Files {
             return;
         };
         let mut choice = None;
-        egui::Modal::new(egui::Id::new("files-conflict")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("files-conflict")).show(ctx, |ui| {
             ui.heading("Destination already exists");
             if let Some(row) = self.queue.iter().find(|row| row.job.id == conflict.id) {
                 ui.label(format!(
