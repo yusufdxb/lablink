@@ -11,6 +11,7 @@ use crate::registry::{CheckPlan, ProbeReport};
 use crate::state::State;
 use lablink_core::identity::Observation;
 use lablink_core::model::PortState;
+use lablink_core::net::PING_WAIT_1S;
 use lablink_core::time::now_ms;
 use lablink_discovery::{IcmpOutcome, TcpOutcome};
 use std::net::{IpAddr, SocketAddr};
@@ -386,7 +387,7 @@ pub async fn check_device(state: &State, name: &str) {
 /// address is an `IpAddr`, so nothing user-controlled reaches the shell.
 pub fn via_probe_command(ip: IpAddr, port: Option<u16>) -> String {
     let mut s = format!(
-        "out=$(ping -n -c 1 -W 1 {ip} 2>/dev/null); p=$?; r=$(printf '%s' \"$out\" | sed -n 's/.*time=\\([0-9.]*\\).*/\\1/p' | head -n 1);"
+        "out=$(ping -n -c 1 {PING_WAIT_1S} {ip} 2>/dev/null); p=$?; r=$(printf '%s' \"$out\" | sed -n 's/.*time=\\([0-9.]*\\).*/\\1/p' | head -n 1);"
     );
     match port {
         Some(port) => {
@@ -570,7 +571,7 @@ mod tests {
     #[test]
     fn via_command_and_parse() {
         let c = via_probe_command("192.168.50.161".parse().unwrap(), None);
-        assert!(c.contains("ping -n -c 1 -W 1 192.168.50.161"));
+        assert!(c.contains(&format!("ping -n -c 1 {PING_WAIT_1S} 192.168.50.161")));
         assert!(!c.contains("/dev/tcp"));
         let c = via_probe_command("192.168.50.20".parse().unwrap(), Some(22));
         assert!(c.contains("/dev/tcp/192.168.50.20/22"));
@@ -583,6 +584,27 @@ mod tests {
             Some((1, None, Some(124)))
         );
         assert_eq!(parse_via_output("garbage"), None);
+    }
+
+    /// Issue #92: `ping -W` is in seconds on Linux and milliseconds on macOS.
+    /// The fake ping reports the wait it was given as its round-trip time.
+    #[test]
+    fn via_command_waits_one_second_for_ping_on_every_system() {
+        for (system, wait) in [("Linux", 1.0), ("Darwin", 1000.0), ("FreeBSD", 1000.0)] {
+            let c = format!(
+                "uname() {{ echo {system}; }}; ping() {{ while [ \"$1\" != -W ]; do shift; done; echo \"time=$2 to=$3\"; }}; {}",
+                via_probe_command("192.0.2.7".parse().unwrap(), None)
+            );
+            let o = std::process::Command::new("sh")
+                .args(["-c", &c])
+                .output()
+                .unwrap();
+            assert_eq!(
+                parse_via_output(&String::from_utf8_lossy(&o.stdout)),
+                Some((0, Some(wait), None)),
+                "{system}"
+            );
+        }
     }
 
     /// [localhost] The snippet really runs in sh and produces a parseable line.

@@ -10,6 +10,12 @@ use ipnet::{IpNet, Ipv4Net};
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
 
+/// `ping` option for a 1 second wait per reply, for scripts run by `sh` on
+/// another machine: `-W` is in seconds on Linux, milliseconds on macOS and BSD.
+/// (The opening parenthesis in `case` is for bash 3.2, the macOS `sh`.)
+pub const PING_WAIT_1S: &str =
+    "-W $(case $(uname -s) in (Darwin|FreeBSD) echo 1000;; (*) echo 1;; esac)";
+
 /// Default per-scan host limit: a /22.
 pub const DEFAULT_MAX_SCAN_HOSTS: u32 = 1024;
 /// Absolute ceiling (a /20). Not configurable: a lab tool never needs more.
