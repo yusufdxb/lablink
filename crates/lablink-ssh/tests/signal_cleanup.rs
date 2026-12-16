@@ -28,10 +28,15 @@ fn signal_runner_child() {
 }
 
 fn live(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
-        s.rsplit_once(") ")
-            .is_some_and(|(_, fields)| !fields.starts_with('Z'))
-    })
+    // ps rather than /proc, which macOS does not have. No line: no such
+    // process; state Z: dead, only not reaped yet.
+    let o = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps");
+    let state = String::from_utf8_lossy(&o.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
 }
 
 #[test]

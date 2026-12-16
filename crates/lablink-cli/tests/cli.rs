@@ -692,8 +692,14 @@ fn exec_with_a_terminal_stdin_does_not_forward_or_hang() {
         env!("CARGO_BIN_EXE_lablink")
     );
     let mut c = Command::new("script");
-    c.args(["-qec", &cmd, "/dev/null"])
-        .env("NO_COLOR", "1")
+    // util-linux takes the command with -c; the BSD `script` of macOS takes
+    // it as arguments after the typescript file.
+    if cfg!(target_os = "macos") {
+        c.args(["-q", "/dev/null", "/bin/sh", "-c", &cmd]);
+    } else {
+        c.args(["-qec", &cmd, "/dev/null"]);
+    }
+    c.env("NO_COLOR", "1")
         .env("LABLINK_CONFIG", "/nonexistent/lablink/config.yaml")
         .env("LABLINK_SOCKET", &e.daemon.socket)
         .env("FAKE_SSH_ARGS", &e.args_file)
