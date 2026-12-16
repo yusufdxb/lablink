@@ -6,7 +6,8 @@
 use std::time::{Duration, Instant};
 
 fn open_fds() -> usize {
-    std::fs::read_dir("/proc/self/fd").unwrap().count()
+    // Linux and macOS both list the process's own descriptors here.
+    std::fs::read_dir("/dev/fd").unwrap().count()
 }
 
 #[test]
@@ -26,6 +27,18 @@ fn a_hop_that_leaves_a_process_behind_leaks_nothing() {
         "lablink.t.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n",
     )
     .unwrap();
+    // Escapes the hop's process group and keeps its stdio open. Perl, because
+    // macOS has no setsid(1). The marker proves that it really escaped.
+    let escaped = dir.path().join("escaped");
+    let hop = dir.path().join("hop.sh");
+    std::fs::write(
+        &hop,
+        format!(
+            "perl -MPOSIX -e 'POSIX::setsid() > 0 or die; open(F, \">\", shift) or die; close F; exec @ARGV' '{}' sleep 20 &\nexec sleep 20\n",
+            escaped.display()
+        ),
+    )
+    .unwrap();
     let t = lablink_ssh::Target {
         binary: "ssh".into(),
         ip: "127.0.0.1".into(),
@@ -36,12 +49,12 @@ fn a_hop_that_leaves_a_process_behind_leaks_nothing() {
         known_hosts_file: Some(kh),
         connect_timeout_s: 1,
         options: Default::default(),
-        // Escapes the hop's process group and keeps its stdio open.
-        proxy_command: Some("sh -c 'setsid sleep 20 & exec sleep 20'".into()),
+        proxy_command: Some(format!("sh '{}'", hop.display())),
     };
     let timeout = Duration::from_secs(2);
     // Warm-up: the first call caches ssh's option support.
     let _ = lablink_ssh::prove_host_key(&t, timeout);
+    assert!(escaped.exists(), "the hop left no process behind to test");
     let before = open_fds();
     for _ in 0..3 {
         let start = Instant::now();

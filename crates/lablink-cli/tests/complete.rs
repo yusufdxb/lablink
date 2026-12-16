@@ -108,6 +108,11 @@ fn script_has_nosort_and_no_default_fallback() {
     let s = String::from_utf8_lossy(&o.stdout);
     assert!(s.contains("complete -o nosort -F _lablink lablink"));
     assert!(!s.contains("-o default") && !s.contains("bashdefault"));
+    // Issue #69: macOS ships bash 3.2, which has neither mapfile nor nosort.
+    assert!(!s
+        .lines()
+        .any(|l| ["mapfile", "readarray"].contains(&l.split_whitespace().next().unwrap_or(""))));
+    assert!(s.contains("|| complete -F _lablink lablink"));
 }
 
 #[test]
@@ -141,9 +146,12 @@ fn install_completions_writes_under_xdg_data_home() {
     assert_eq!(o.status.code(), Some(0));
     let p = d.path().join("bash-completion/completions/lablink");
     let stdout = String::from_utf8_lossy(&o.stdout);
-    // On a host with the Debian package installed, the system-wide script
-    // already serves every user, and nothing is written per user.
-    if Path::new("/usr/share/bash-completion/completions/lablink").exists() {
+    // On a host with the Debian package of this same script installed, it
+    // already serves every user, and nothing is written per user. A package
+    // of another version has a different script and does not count.
+    if std::fs::read_to_string("/usr/share/bash-completion/completions/lablink")
+        .is_ok_and(|s| s == lablink_script())
+    {
         assert!(
             stdout.contains("already installed for all users"),
             "{stdout}"
@@ -165,7 +173,7 @@ fn bash_reply(env: Option<&Env>, cwd: &Path, words: &[&str], cword: usize) -> Op
     std::fs::write(&script, lablink_script()).unwrap();
     let quoted: Vec<String> = words.iter().map(|w| format!("'{w}'")).collect();
     let prog = format!(
-        "source '{}'; COMP_WORDS=({}); COMP_CWORD={cword}; _lablink; printf '%s\\n' \"${{#COMPREPLY[@]}}\"; printf '%s\\n' \"${{COMPREPLY[@]}}\"",
+        "source '{}'; complete -p lablink; COMP_WORDS=({}); COMP_CWORD={cword}; _lablink; printf '%s\\n' \"${{#COMPREPLY[@]}}\"; printf '%s\\n' \"${{COMPREPLY[@]}}\"",
         script.display(),
         quoted.join(" ")
     );
@@ -186,6 +194,11 @@ fn bash_reply(env: Option<&Env>, cwd: &Path, words: &[&str], cword: usize) -> Op
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let text = String::from_utf8_lossy(&o.stdout).to_string();
     let mut it = text.lines();
+    let spec = it.next()?;
+    assert!(
+        spec.contains("-F _lablink lablink"),
+        "not registered: {spec}"
+    );
     let n: usize = it.next()?.parse().ok()?;
     Some(it.take(n).map(String::from).collect())
 }
