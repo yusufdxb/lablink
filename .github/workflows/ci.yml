@@ -84,12 +84,6 @@ jobs:
   # files/fs.rs renameatx_np) and the CLI and daemon on top of them. The GUI
   # and the Linux-only setup paths are not covered here.
   macos:
-    # Known macOS test failures are skipped by name in the test steps below
-    # instead of marking the whole job continue-on-error, so any other
-    # macOS failure still fails CI. The tests themselves are kept and still
-    # run on Linux. Tracked in docs/PORTABILITY.md and issues #67-#73
-    # (https://github.com/yusufdxb/lablink/issues/67 through /issues/73).
-    # Drop each --skip when its issue is fixed.
     timeout-minutes: 60
     runs-on: macos-15
     steps:
@@ -102,8 +96,6 @@ jobs:
       - run: >-
           cargo test --locked --no-fail-fast
           -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon
-          --
-          --skip a_configuration_on_a_pipe_is_refused
 
   dependencies:
     timeout-minutes: 60

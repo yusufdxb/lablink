@@ -36,15 +36,6 @@ The security model is the same as on Linux: it lives in the generic code.
 | Desktop app | not built or tested by CI on macOS; "Open in terminal" knows only Linux terminals | `lablink-gui::term` |
 | Completion | works with the system bash 3.2, but words appear in alphabetical order | `complete -o nosort` needs bash 4.4 |
 
-**Known test failures on macOS** (each needs its own fix). The `macos` job
-skips these tests by name, so any other macOS failure still fails CI. Drop a
-`--skip` in `.github/workflows/ci.yml` when its issue is fixed.
-
-- `lablink-daemon`: `a_configuration_on_a_pipe_is_refused` (a pipe on macOS is
-  group-writable by group 20, so `lablinkd --config /dev/stdin` is refused by
-  the trusted-path check: configuration on a pipe does not work on macOS).
-  Issue #73.
-
 ## Installing and upgrading on macOS
 
 There is no macOS package. Build the CLI and daemon from a release tag
