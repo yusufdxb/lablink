@@ -84,12 +84,6 @@ jobs:
   # files/fs.rs renameatx_np) and the CLI and daemon on top of them. The GUI
   # and the Linux-only setup paths are not covered here.
   macos:
-    # Known macOS test failures are skipped by name in the test steps below
-    # instead of marking the whole job continue-on-error, so any other
-    # macOS failure still fails CI. The tests themselves are kept and still
-    # run on Linux. Tracked in docs/PORTABILITY.md and issues #67-#73
-    # (https://github.com/yusufdxb/lablink/issues/67 through /issues/73).
-    # Drop each --skip when its issue is fixed.
     timeout-minutes: 60
     runs-on: macos-15
     steps:
@@ -101,29 +95,7 @@ jobs:
       - run: cargo build --locked -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon --all-targets
       - run: >-
           cargo test --locked --no-fail-fast
-          -p lablink-core -p lablink-ssh -p lablink-cli -p lablink-daemon
-          --
-          --skip update_check_reports_a_newer_release_without_running_it
-          --skip update_check_when_up_to_date
-          --skip update_refuses_an_installer_without_a_release
-          --skip update_runs_the_installer_with_bash_and_returns_its_exit_code
-          --skip update_hold_refuses_until_unhold
-          --skip bash_script_end_to_end
-          --skip exec_with_a_terminal_stdin_does_not_forward_or_hang
-          --skip a_hop_that_leaves_a_process_behind_leaks_nothing
-          --skip signals_to_parent_kill_the_owned_group_and_preserve_status
-          --skip metrics::tests::proc_stats_readable
-          --skip no_runaway_task_creation
-          --skip monitor::tests::via_command_runs_in_a_real_shell
-          --skip a_configuration_on_a_pipe_is_refused
-      # tests/sftp.rs is left out on macOS (#67): its shared fake daemon hits
-      # WouldBlock on an accepted socket and aborts the whole test binary, so
-      # no single --skip helps. Every other lablink-files target runs. Add new
-      # lablink-files test targets here; restore `-p lablink-files` above once
-      # #67 is fixed.
-      - run: >-
-          cargo test --locked --no-fail-fast -p lablink-files
-          --lib --test compatibility --test preferences_umask --test safety
+          -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon
 
   dependencies:
     timeout-minutes: 60
@@ -180,6 +152,14 @@ jobs:
             echo "$(basename "$b"): GLIBC_$v"
             [ "$(printf '%s\n2.31\n' "$v" | sort -V | tail -1)" = 2.31 ]
           done
+      - name: package relationships
+        run: |
+          deb=$(ls dist/lablink_*_amd64.deb)
+          rec=$(dpkg-deb -f "$deb" Recommends)
+          echo "Recommends: $rec"
+          [ "$rec" = "bash-completion, dbus-bin | dbus" ]
+          # dbus-send is optional for the desktop app; never a hard dependency.
+          ! dpkg-deb -f "$deb" Depends | grep -qw dbus
       - name: checksums cover every artifact
         run: |
           cd dist && sha256sum -c SHA256SUMS
