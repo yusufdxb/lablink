@@ -458,6 +458,18 @@ fn unavailable_subsystem_and_pinned_key_mismatch_fail_closed() {
     });
 }
 
+/// LabLink asks `ssh -G` which options a client supports and believes exit 0.
+/// A stand-in that hides ssh's exit status makes it pass options that the real
+/// client then refuses (macOS: GSSAPIKeyExchange).
+fn assert_rejects_unknown_options(ssh: &Path) {
+    let o = Command::new(ssh)
+        .args(["-F", "/dev/null", "-G", "-oNoSuchOption=x", "fixture"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "{} hides ssh's failure", ssh.display());
+}
+
 struct Daemon {
     socket: PathBuf,
     resolved: Arc<Mutex<serde_json::Value>>,
@@ -2459,10 +2471,12 @@ try:
 finally:
     child.kill()
     child.wait()
+sys.exit(child.returncode)
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_rejects_unknown_options(&wrapper);
     server.target.binary = wrapper.to_str().unwrap().into();
     runtime().block_on(async {
         let c = CancellationToken::new();
@@ -2728,8 +2742,10 @@ try:
 finally:
     child.kill()
     child.wait()
+sys.exit(child.returncode)
 "#).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_rejects_unknown_options(&wrapper);
     server.target.binary = wrapper.to_str().unwrap().into();
     let daemon = Daemon::new(&server);
     runtime().block_on(async {
