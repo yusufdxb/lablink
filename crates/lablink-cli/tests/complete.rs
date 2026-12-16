@@ -146,9 +146,12 @@ fn install_completions_writes_under_xdg_data_home() {
     assert_eq!(o.status.code(), Some(0));
     let p = d.path().join("bash-completion/completions/lablink");
     let stdout = String::from_utf8_lossy(&o.stdout);
-    // On a host with the Debian package installed, the system-wide script
-    // already serves every user, and nothing is written per user.
-    if Path::new("/usr/share/bash-completion/completions/lablink").exists() {
+    // On a host with the Debian package of this same script installed, it
+    // already serves every user, and nothing is written per user. A package
+    // of another version has a different script and does not count.
+    if std::fs::read_to_string("/usr/share/bash-completion/completions/lablink")
+        .is_ok_and(|s| s == lablink_script())
+    {
         assert!(
             stdout.contains("already installed for all users"),
             "{stdout}"
