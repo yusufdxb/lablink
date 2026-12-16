@@ -98,6 +98,9 @@ fn slow_valid_identity_checks_do_not_starve_transfer_or_cancellation() {
                 }
                 Err(error) => panic!("fixture accept: {error}"),
             };
+            // BSD and macOS hand the listener's O_NONBLOCK to the accepted
+            // socket; Linux does not.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();

@@ -1,10 +1,64 @@
 # Portability
 
-LabLink 0.3 supports Linux only (tested on Ubuntu 20.04, 22.04 and 24.04,
-x86_64; the CLI and daemon also build for aarch64 Linux). macOS is not
-supported yet. This page draws the line between the generic core, which
-should not need changes for another OS, and the platform layer, which would
-be reimplemented.
+LabLink is built, packaged and tested for Linux: Ubuntu 20.04, 22.04 and
+24.04 on x86_64 (the `.deb`, the installer and `lablink update`), and the
+CLI and daemon also build for aarch64 Linux. **macOS runs LabLink but is not
+packaged**: the CLI and daemon build and run from source, and CI builds and
+tests them on macOS (the `macos` job), with the gaps listed below. This page
+says what works on macOS today, what does not, and where the line runs
+between the generic core and the platform layer.
+
+## macOS today
+
+CI (`macos` job, macOS 15 on Apple silicon) builds `lablink-core`,
+`lablink-ssh`, `lablink-files`, `lablink-cli` and `lablink-daemon` with all
+targets and runs their tests. macOS has its own code for the private-path
+check (`core/paths.rs`, ACLs) and atomic no-replace renames
+(`files/fs.rs`, `renameatx_np`).
+
+**Works** (the tests for these pass on macOS in CI): configuration and its
+validation, sites, host-key pinning and trust, identity-attack handling,
+`status`, `devices`, `inspect`, `resolve`, `ssh`, `exec` (including piped
+stdin), `trust`, `forget`, `doctor`, `version`, file transfers (the SFTP
+engine behind `lablink-files`; the desktop app on top of it is not covered),
+and the daemon's monitoring, scanning and startup on the networks you allow.
+The security model is the same as on Linux: it lives in the generic code.
+
+**Does not work, or works partly:**
+
+| Area | On macOS | Why |
+|---|---|---|
+| Installation and upgrade | no package; `lablink update --check` reports a newer release, but `lablink update` refuses ("supports Linux (Ubuntu) only") and so does the installer | the `.deb` and `install-linux.sh` are Linux-only |
+| Service management | `lablink install-service`, `lablink init` service step and the desktop app's Start button need systemd; nothing installs a launchd agent | `lablink-setup::service` is systemd only |
+| Discovery: network changes | no rtnetlink: no interface/address snapshot and no change events, so the daemon falls back to periodic discovery | `lablink-discovery::netlink` is Linux-only |
+| Discovery: site hints | no Wi-Fi SSID and no gateway MAC from `/proc`; site detection has fewer signals and may stay UNKNOWN where Linux would be ACTIVE | `lablink-platform` reads `/proc` and wireless extensions |
+| Daemon metrics | `lablink metrics` has no process memory, thread, descriptor or CPU figures: `?` in text, `null` in JSON; everything else is reported | read from `/proc/self` |
+| Desktop app | not built or tested by CI on macOS; "Open in terminal" knows only Linux terminals | `lablink-gui::term` |
+| Completion | works with the system bash 3.2, but words appear in alphabetical order | `complete -o nosort` needs bash 4.4 |
+
+## Installing and upgrading on macOS
+
+There is no macOS package. Build the CLI and daemon from a release tag
+(Rust from [rustup](https://rustup.rs); `rust-toolchain.toml` selects the
+compiler):
+
+```bash
+git clone https://github.com/yusufdxb/lablink && cd lablink
+git checkout v0.4.4                      # the release you want, never an untagged main
+cargo build --release --locked -p lablink-cli -p lablink-daemon
+install -m 755 target/release/lablink target/release/lablinkd ~/.local/bin/
+```
+
+To upgrade: stop the running `lablinkd`, check out the new tag, build and
+install the same way, start `lablinkd` again, and check that
+`lablink version` shows the same version and commit for the CLI and the
+daemon. Configuration, devices and pinned keys stay in
+`~/.config/lablink` and `~/.local/state/lablink` (the XDG layout, the same
+as on Linux). Read the CHANGELOG's `Behaviour changes` first
+([COMPATIBILITY.md](COMPATIBILITY.md)); a machine that must stay on a
+version simply is not rebuilt (and, where `lablink update` is used, see
+`lablink update --hold`). The daemon is not started at login unless you add
+a launchd agent yourself.
 
 ## Generic (no OS assumptions)
 
@@ -23,7 +77,7 @@ The security model (host-key pinning, explicit trust, scan permission,
 local-only IPC, sites never changing trust) lives entirely in the generic
 part.
 
-## Platform-specific (Linux today)
+## Platform-specific (Linux implementation; macOS status above)
 
 | Concern | Where | Linux implementation | What another OS needs |
 |---|---|---|---|
