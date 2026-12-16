@@ -35,7 +35,7 @@ because the SFTP test binary aborts on macOS (#67, see below).
 | Discovery: site hints | no Wi-Fi SSID and no gateway MAC from `/proc`; site detection has fewer signals and may stay UNKNOWN where Linux would be ACTIVE | `lablink-platform` reads `/proc` and wireless extensions |
 | Daemon metrics | `lablink metrics` has no process CPU/memory figures | read from `/proc/self` |
 | Desktop app | not built or tested by CI on macOS; "Open in terminal" knows only Linux terminals | `lablink-gui::term` |
-| Completion | bash completion is generated, but its end-to-end test fails with macOS bash 3.2 | see below |
+| Completion | works with the system bash 3.2, but words appear in alphabetical order | `complete -o nosort` needs bash 4.4 |
 
 **Known test failures on macOS** (first run of the `macos` job; these are
 listed here, and each needs its own fix). Until they are fixed the
@@ -44,10 +44,9 @@ but does not fail the workflow. Remove `continue-on-error` when the last one
 is fixed. File transfers join the macOS validated set once #67 is fixed.
 
 - `lablink-cli`: four `update_*` tests (they expect the Linux updater; on
-  macOS `lablink update` refuses by design), `bash_script_end_to_end`
-  (completion under the system bash 3.2), and
+  macOS `lablink update` refuses by design), and
   `exec_with_a_terminal_stdin_does_not_forward_or_hang` (a test helper that
-  is not installed on macOS). Issues #68, #69, #70.
+  is not installed on macOS). Issues #68, #70.
 - `lablink-daemon`: `metrics::tests::proc_stats_readable` and
   `no_runaway_task_creation` (`/proc`), `via_command_runs_in_a_real_shell`
   (the gateway command exits 127 on macOS), and
