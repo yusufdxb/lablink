@@ -6978,7 +6978,7 @@ Used by:
 - lablink-platform 0.4.4 (https://github.com/yusufdxb/lablink)
 - lablink-setup 0.4.4 (https://github.com/yusufdxb/lablink)
 - lablink-ssh 0.4.4 (https://github.com/yusufdxb/lablink)
-- ab_glyph 0.2.32 (https://github.com/alexheretic/ab-glyph)
+- ab_glyph 0.2.33 (https://github.com/alexheretic/ab-glyph)
 - ab_glyph_rasterizer 0.1.10 (https://github.com/alexheretic/ab-glyph)
 - accesskit 0.24.1 (https://github.com/AccessKit/accesskit)
 - accesskit_atspi_common 0.18.1 (https://github.com/AccessKit/accesskit)
@@ -8993,4 +8993,4 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-<!-- Cargo.lock sha256: d9c07c447f620384d00409a0168319fd0257af718f82ba93aa1caf0705482d6d -->
+<!-- Cargo.lock sha256: 0de3402c662053010c433caa1b0aa8aa7aee7b1898a5023dc0dd67d1d32a3766 -->
