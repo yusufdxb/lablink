@@ -3,6 +3,8 @@
 # its README: the GUI test's layout depends on the fingerprints).
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
+# Ubuntu mirrors sometimes drop or stall a download: retry instead of failing.
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' > /etc/apt/apt.conf.d/80-retries
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -s /bin/bash robot && echo 'robot:robot-pass-1' | chpasswd \
