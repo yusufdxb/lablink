@@ -33,7 +33,7 @@ because the SFTP test binary aborts on macOS (#67, see below).
 | Service management | `lablink install-service`, `lablink init` service step and the desktop app's Start button need systemd; nothing installs a launchd agent | `lablink-setup::service` is systemd only |
 | Discovery: network changes | no rtnetlink: no interface/address snapshot and no change events, so the daemon falls back to periodic discovery | `lablink-discovery::netlink` is Linux-only |
 | Discovery: site hints | no Wi-Fi SSID and no gateway MAC from `/proc`; site detection has fewer signals and may stay UNKNOWN where Linux would be ACTIVE | `lablink-platform` reads `/proc` and wireless extensions |
-| Daemon metrics | `lablink metrics` has no process CPU/memory figures | read from `/proc/self` |
+| Daemon metrics | `lablink metrics` has no process memory, thread, descriptor or CPU figures: `?` in text, `null` in JSON; everything else is reported | read from `/proc/self` |
 | Desktop app | not built or tested by CI on macOS; "Open in terminal" knows only Linux terminals | `lablink-gui::term` |
 | Completion | bash completion is generated, but its end-to-end test fails with macOS bash 3.2 | see below |
 
@@ -48,13 +48,12 @@ is fixed. File transfers join the macOS validated set once #67 is fixed.
   (completion under the system bash 3.2), and
   `exec_with_a_terminal_stdin_does_not_forward_or_hang` (a test helper that
   is not installed on macOS). Issues #68, #69, #70.
-- `lablink-daemon`: `metrics::tests::proc_stats_readable` and
-  `no_runaway_task_creation` (`/proc`), `via_command_runs_in_a_real_shell`
+- `lablink-daemon`: `via_command_runs_in_a_real_shell`
   (the gateway command exits 127 on macOS), and
   `a_configuration_on_a_pipe_is_refused` (a pipe on macOS is group-writable
   by group 20, so `lablinkd --config /dev/stdin` is refused by the
   trusted-path check: configuration on a pipe does not work on macOS).
-  Issues #71, #72, #73.
+  Issues #72, #73.
 - `lablink-files`: `changed_trust_and_daemon_ambiguity_stop_transfers`
   aborts the SFTP test binary on a `WouldBlock` socket error (on macOS an
   accepted socket inherits the listener's non-blocking mode), so the rest of

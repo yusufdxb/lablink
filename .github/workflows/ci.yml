@@ -112,8 +112,6 @@ jobs:
           --skip exec_with_a_terminal_stdin_does_not_forward_or_hang
           --skip a_hop_that_leaves_a_process_behind_leaks_nothing
           --skip signals_to_parent_kill_the_owned_group_and_preserve_status
-          --skip metrics::tests::proc_stats_readable
-          --skip no_runaway_task_creation
           --skip monitor::tests::via_command_runs_in_a_real_shell
           --skip a_configuration_on_a_pipe_is_refused
       # tests/sftp.rs is left out on macOS (#67): its shared fake daemon hits
