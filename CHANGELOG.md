@@ -49,6 +49,8 @@ All notable changes are listed here. The format follows
 - A configuration on a pipe (`--config /dev/stdin`, `<(...)`) is refused with
   the same reason on every system. On macOS the message blamed the pipe's
   permissions ([#73](https://github.com/yusufdxb/lablink/issues/73)).
+- Desktop app, Sites tab: a network's name is shown whole; "bench-lan" was
+  cut to "benc" ([#65](https://github.com/yusufdxb/lablink/issues/65)).
 
 ## [0.4.4] - 2026-11-25
 
