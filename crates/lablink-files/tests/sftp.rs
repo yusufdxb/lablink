@@ -458,6 +458,25 @@ fn unavailable_subsystem_and_pinned_key_mismatch_fail_closed() {
     });
 }
 
+/// Write an executable `ssh` stand-in in Python. The interpreter is the one
+/// behind `python3` on $PATH, by its real path: on macOS `/usr/bin/python3` is
+/// a launcher for the developer tools, not Python, and it is not dependable as
+/// a `#!` line.
+fn python_wrapper(path: &Path, body: &str) {
+    let o = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .expect("python3");
+    assert!(
+        o.status.success(),
+        "python3: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let python = String::from_utf8(o.stdout).unwrap();
+    std::fs::write(path, format!("#!{}\n{body}", python.trim())).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 struct Daemon {
     socket: PathBuf,
     resolved: Arc<Mutex<serde_json::Value>>,
@@ -2441,10 +2460,9 @@ fn lost_open_reply_reports_candidate_without_claiming_ownership_or_deleting() {
     std::fs::write(&source, b"complete source").unwrap();
     std::fs::create_dir(&destination).unwrap();
     let wrapper = server.path("drop-handle-reply");
-    std::fs::write(
+    python_wrapper(
         &wrapper,
-        r#"#!/usr/bin/python3
-import subprocess, sys
+        r#"import subprocess, sys
 child = subprocess.Popen(['/usr/bin/ssh', *sys.argv[1:]], stdout=subprocess.PIPE)
 try:
     while True:
@@ -2460,9 +2478,7 @@ finally:
     child.kill()
     child.wait()
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     server.target.binary = wrapper.to_str().unwrap().into();
     runtime().block_on(async {
         let c = CancellationToken::new();
@@ -2700,8 +2716,9 @@ fn lost_publication_reply_reports_uncertainty_with_complete_destination() {
     std::fs::write(&source, b"complete verified bytes").unwrap();
     std::fs::create_dir(&destination).unwrap();
     let wrapper = server.path("drop-publication-reply");
-    std::fs::write(&wrapper, r#"#!/usr/bin/python3
-import subprocess, sys, threading
+    python_wrapper(
+        &wrapper,
+        r#"import subprocess, sys, threading
 child = subprocess.Popen(['/usr/bin/ssh', *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 publication = set()
 def requests():
@@ -2728,8 +2745,8 @@ try:
 finally:
     child.kill()
     child.wait()
-"#).unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#,
+    );
     server.target.binary = wrapper.to_str().unwrap().into();
     let daemon = Daemon::new(&server);
     runtime().block_on(async {
