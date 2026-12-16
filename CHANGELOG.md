@@ -18,6 +18,12 @@ All notable changes are listed here. The format follows
   `--check` still reports. Any hold file holds, including one written by hand
   or one that cannot be parsed.
 
+### Fixed
+
+- A configuration on a pipe (`--config /dev/stdin`, `<(...)`) is refused with
+  the same reason on every system. On macOS the message blamed the pipe's
+  permissions ([#73](https://github.com/yusufdxb/lablink/issues/73)).
+
 ## [0.4.4] - 2026-11-25
 
 ### Behaviour changes

@@ -50,11 +50,7 @@ is fixed. File transfers join the macOS validated set once #67 is fixed.
   is not installed on macOS). Issues #68, #69, #70.
 - `lablink-daemon`: `metrics::tests::proc_stats_readable` and
   `no_runaway_task_creation` (`/proc`), `via_command_runs_in_a_real_shell`
-  (the gateway command exits 127 on macOS), and
-  `a_configuration_on_a_pipe_is_refused` (a pipe on macOS is group-writable
-  by group 20, so `lablinkd --config /dev/stdin` is refused by the
-  trusted-path check: configuration on a pipe does not work on macOS).
-  Issues #71, #72, #73.
+  (the gateway command exits 127 on macOS). Issues #71, #72.
 - `lablink-files`: `changed_trust_and_daemon_ambiguity_stop_transfers`
   aborts the SFTP test binary on a `WouldBlock` socket error (on macOS an
   accepted socket inherits the listener's non-blocking mode), so the rest of
