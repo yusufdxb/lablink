@@ -325,8 +325,9 @@ impl Settings {
                             ui.end_row();
                             for (ni, n) in site.networks.iter_mut().enumerate() {
                                 // A grid cell offers only its column's current width, and a
-                                // clipping field shrinks to that. This one grows to its text.
-                                ui.add(egui::TextEdit::singleline(&mut n.name).clip_text(false).desired_width(110.0));
+                                // clipping field shrinks to that. This one keeps its width and
+                                // grows to its text.
+                                ui.add(egui::TextEdit::singleline(&mut n.name).clip_text(false).desired_width(110.0).min_size(egui::vec2(110.0, 0.0)));
                                 ui.monospace(&n.cidr);
                                 let allowed = lablink_core::net::validate_scan_range(&n.cidr, max).is_ok();
                                 ui.add_enabled_ui(allowed || n.active_scan, |ui| {
@@ -670,53 +671,74 @@ impl Settings {
 mod tests {
     use super::*;
 
-    /// Every text drawn as exactly `want`: (its size, the visible part).
-    fn drawn(shape: &egui::Shape, clip: egui::Rect, want: &str, out: &mut Vec<(f32, f32)>) {
-        match shape {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| drawn(s, clip, want, out)),
-            egui::Shape::Text(t) if t.galley.text() == want => {
-                let r = t.visual_bounding_rect();
-                out.push((r.width(), r.intersect(clip).width()));
-            }
-            _ => {}
-        }
-    }
-
-    /// Issue #65: "bench-lan" was cut to "benc" on the Sites tab.
+    /// Issue #65: "bench-lan" was cut to "benc" on the Sites tab. Each name is
+    /// tried alone, because a long one widens the column for the others.
     #[test]
-    fn sites_tab_shows_whole_network_names() {
-        let long = "a-much-longer-network-name-in-the-workshop";
-        let mut s = settings(&format!(
-            "networks:\n  - name: bench-lan\n    cidr: 10.9.0.0/24\n  - name: {long}\n    cidr: 10.9.1.0/24\n"
-        ));
-        let ctx = egui::Context::default();
-        let input = || egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1120.0, 720.0),
-            )),
-            ..Default::default()
-        };
-        // The grid settles its column widths over the first frames. There is
-        // no painter here, so the font texture updates are discarded.
-        let mut out = ctx.run_ui(input(), |ui| drop(s.sites_ui(ui, None)));
-        for _ in 0..4 {
-            out.textures_delta.clear();
-            out = ctx.run_ui(input(), |ui| drop(s.sites_ui(ui, None)));
+    fn sites_tab_shows_whole_network_names_in_a_usable_field() {
+        fn visit(
+            shape: &egui::Shape,
+            clip: egui::Rect,
+            f: &mut impl FnMut(&egui::Shape, egui::Rect),
+        ) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| visit(s, clip, f)),
+                s => f(s, clip),
+            }
         }
-        out.textures_delta.clear();
-        for name in ["bench-lan", long] {
-            let mut seen = Vec::new();
-            for c in &out.shapes {
-                drawn(&c.shape, c.clip_rect, name, &mut seen);
+        for name in [
+            "x",
+            "bench-lan",
+            "a-much-longer-network-name-in-the-workshop",
+        ] {
+            let mut s = settings(&format!(
+                "networks:\n  - name: {name}\n    cidr: 10.9.0.0/24\n"
+            ));
+            let ctx = egui::Context::default();
+            let mut frame = || {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1120.0, 720.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| drop(s.sites_ui(ui, None)));
+                // No painter here, so the font texture updates are discarded.
+                out.textures_delta.clear();
+                out.shapes
+            };
+            // The grid settles its column widths over the first frames.
+            for _ in 0..4 {
+                frame();
             }
-            assert!(!seen.is_empty(), "{name} is not drawn");
-            for (width, visible) in seen {
-                assert!(
-                    visible >= width - 0.5,
-                    "{name} is cut: {visible} of {width} points visible"
-                );
+            let (mut texts, mut boxes) = (Vec::new(), Vec::new());
+            for c in frame() {
+                visit(&c.shape, c.clip_rect, &mut |s, clip| match s {
+                    egui::Shape::Text(t) if t.galley.text() == name => {
+                        texts.push((t.visual_bounding_rect(), clip));
+                    }
+                    egui::Shape::Rect(r) => boxes.push(r.rect),
+                    _ => {}
+                });
             }
+            assert_eq!(texts.len(), 1, "{name} is drawn once");
+            let (text, clip) = texts[0];
+            let visible = text.intersect(clip).width();
+            assert!(
+                visible >= text.width() - 0.5,
+                "{name} is cut: {visible} of {} points visible",
+                text.width()
+            );
+            // The field is the smallest box around the text.
+            let field = boxes
+                .iter()
+                .filter(|b| b.contains_rect(text))
+                .map(|b| b.width())
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                (108.0..400.0).contains(&field),
+                "{name}: field is {field} points wide"
+            );
         }
     }
 
