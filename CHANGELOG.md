@@ -29,6 +29,23 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- Bash completion works with bash 3.2 (the macOS system bash): it used
+  `mapfile` and `complete -o nosort`, which bash 3.2 does not have, so nothing
+  was completed ([#69](https://github.com/yusufdxb/lablink/issues/69)).
+- Desktop app, SSH onboarding: the authentication terminal no longer inherits
+  a stale GNOME Terminal screen, and a terminal that does not open shows its
+  own error instead of "cancelled" ("Open in terminal" was fixed in the same
+  way before) ([#28](https://github.com/yusufdxb/lablink/issues/28)).
+- `lablink update --check` works on macOS: it only reads the latest release's
+  version. `lablink update` itself still refuses there
+  ([#68](https://github.com/yusufdxb/lablink/issues/68)).
+- Devices behind a gateway that has no `timeout` command, such as a Mac: the
+  SSH port check works instead of always ending in "command not found"
+  ([#72](https://github.com/yusufdxb/lablink/issues/72)).
+- Checks that run `ping` on another machine (devices behind a gateway, and the
+  doctor's `reach` check) wait 1 second for a reply on a Mac too. There
+  `ping -W 1` means 1 millisecond, so a slower device could look offline
+  ([#92](https://github.com/yusufdxb/lablink/issues/92)).
 - A configuration on a pipe (`--config /dev/stdin`, `<(...)`) is refused with
   the same reason on every system. On macOS the message blamed the pipe's
   permissions ([#73](https://github.com/yusufdxb/lablink/issues/73)).

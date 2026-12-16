@@ -149,7 +149,11 @@ impl FakeNet {
                 ..Default::default()
             };
         }
-        let ip = after("ping -n -c 1 -W 1 ").expect("via command has a ping target");
+        let ip = after(&format!(
+            "ping -n -c 1 {} ",
+            lablink_core::net::PING_WAIT_1S
+        ))
+        .expect("via command has a ping target");
         self.log("via-ping", ip);
         let h = self.with(|w| w.hosts.get(&ip).cloned());
         let ping = match &h {
