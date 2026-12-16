@@ -119,7 +119,7 @@ fn init_from_empty_directories() {
         h.path()
             .join(".local/share/bash-completion/completions/lablink")
             .is_file(),
-        !std::path::Path::new("/usr/share/bash-completion/completions/lablink").exists()
+        !same_script_system_wide()
     );
     // The written file passes the same validation the daemon uses.
     let o = h.run(sock, &["check-config"]);
@@ -580,10 +580,17 @@ fn copy_id_goes_through_the_pinned_identity_only() {
     d.stop().unwrap();
 }
 
+/// The Debian package of this same script is installed on this host. A package
+/// of another version has a different script and does not count.
+fn same_script_system_wide() -> bool {
+    std::fs::read_to_string(lablink_setup::completions::SYSTEM_SCRIPT)
+        .is_ok_and(|s| s == lablink_setup::completions::bash_script())
+}
+
 /// init's completion step: written per user, or skipped when the Debian
-/// package's system-wide script already serves every user on this host.
+/// package already installed this same script system-wide on this host.
 fn completion_step_ok(t: &str) -> bool {
-    if std::path::Path::new("/usr/share/bash-completion/completions/lablink").exists() {
+    if same_script_system_wide() {
         t.contains("completion  skipped  already installed for all users")
     } else {
         t.contains("completion  done")

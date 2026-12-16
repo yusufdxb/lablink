@@ -29,6 +29,13 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- Bash completion works with bash 3.2 (the macOS system bash): it used
+  `mapfile` and `complete -o nosort`, which bash 3.2 does not have, so nothing
+  was completed ([#69](https://github.com/yusufdxb/lablink/issues/69)).
+- Desktop app, SSH onboarding: the authentication terminal no longer inherits
+  a stale GNOME Terminal screen, and a terminal that does not open shows its
+  own error instead of "cancelled" ("Open in terminal" was fixed in the same
+  way before) ([#28](https://github.com/yusufdxb/lablink/issues/28)).
 - `lablink update --check` works on macOS: it only reads the latest release's
   version. `lablink update` itself still refuses there
   ([#68](https://github.com/yusufdxb/lablink/issues/68)).
