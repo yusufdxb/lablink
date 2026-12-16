@@ -6,6 +6,15 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659
+  (serde_json): serde_json 1.0.154 to 1.0.157. LabLink did not reach the
+  affected code: it does not enable serde_json's `raw_value` feature and has
+  no maps with boolean keys.
+- Replaces the yanked serde 1.0.229 and pin-project-lite 0.2.17 with 1.0.230
+  and 0.2.19.
+
 ### Added
 
 - `lablink version --require RANGE` (e.g. `">=0.4.3,<0.4.4"`): exit 0 when the
