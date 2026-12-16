@@ -18,6 +18,13 @@ All notable changes are listed here. The format follows
   `--check` still reports. Any hold file holds, including one written by hand
   or one that cannot be parsed.
 
+### Fixed
+
+- Checks that run `ping` on another machine (devices behind a gateway, and the
+  doctor's `reach` check) wait 1 second for a reply on a Mac too. There
+  `ping -W 1` means 1 millisecond, so a slower device could look offline
+  ([#92](https://github.com/yusufdxb/lablink/issues/92)).
+
 ## [0.4.4] - 2026-11-25
 
 ### Behaviour changes
