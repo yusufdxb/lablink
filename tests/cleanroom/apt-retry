@@ -1,0 +1,12 @@
+#!/bin/sh
+# apt-retry ARGS...: apt-get update, then apt-get install -y ARGS, tried again
+# when a mirror drops or stalls. "apt-get update" exits 0 with lists missing,
+# so both steps are repeated together. A real failure still fails.
+for pause in 10 20 40 0; do
+    apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq \
+        && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y -qq "$@" \
+        && exit 0
+    sleep "$pause"
+done
+echo "apt-retry: still failing after 4 tries" >&2
+exit 1

@@ -146,7 +146,7 @@ pass "no Rust, no ssh, no LabLink" "cargo, rustc, ssh, lablink all absent"
 
 # ---- install -----------------------------------------------------------------
 docker cp "$deb" "$desk:$xfer/lablink.deb"
-docker exec "$desk" bash -c "apt-get update -qq && apt-get install -y -qq $xfer/lablink.deb" > "$out/apt-install.log" 2>&1 \
+docker exec "$desk" bash -c "apt-retry $xfer/lablink.deb" > "$out/apt-install.log" 2>&1 \
     || fail "install .deb" "apt-get install failed, see apt-install.log"
 v=$(out_of 'lablink version'); echo "$v" > "$out/version.txt"
 [ "$(head -1 <<<"$v")" = "lablink $version (commit $sha)" ] || fail "install .deb" "version says '$(head -1 <<<"$v")'"
@@ -440,7 +440,7 @@ docker rm -f "$robotA" "$desk" >/dev/null
 docker run -d --name "$robotA" --hostname robot-bench --network "$netA" --ip "$preA.20" lablink-cr-robot >/dev/null
 start_desktop "$desk2" lab-desktop-2 "$netA" "$preA.11"
 docker cp "$deb" "$desk2:$xfer/lablink.deb"
-docker exec "$desk2" bash -c "apt-get update -qq && apt-get install -y -qq $xfer/lablink.deb $term_app" > "$out/apt-install-2.log" 2>&1 \
+docker exec "$desk2" bash -c "apt-retry $xfer/lablink.deb $term_app" > "$out/apt-install-2.log" 2>&1 \
     || fail "GUI-only: install" "apt failed"
 pass "GUI-only: fresh user" "second container, .deb + $term_app installed, no config"
 typein() { x "xdotool type --delay 40 '$1'"; }
@@ -558,7 +558,7 @@ start_desktop "$desk3" lab-desktop-3 "$netA" "$preA.12"
 tgzname=$(basename "$tgz")
 docker cp "$tgz" "$desk3:$xfer/$tgzname"
 docker cp dist/SHA256SUMS "$desk3:$xfer/SHA256SUMS"
-docker exec "$desk3" bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh-client libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libwayland-client0 libwayland-egl1' > "$out/apt-tarball-deps.log" 2>&1 \
+docker exec "$desk3" bash -c 'apt-retry --no-install-recommends openssh-client libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libwayland-client0 libwayland-egl1' > "$out/apt-tarball-deps.log" 2>&1 \
     || fail "tarball install" "runtime libraries failed to install"
 as_tester "cd $xfer && sha256sum -c --ignore-missing SHA256SUMS" > "$out/tarball.txt" 2>&1 || fail "tarball install" "checksum"
 grep -q "$tgzname: OK" "$out/tarball.txt" || fail "tarball install" "tarball not verified"
