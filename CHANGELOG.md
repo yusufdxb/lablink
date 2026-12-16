@@ -88,13 +88,12 @@ All notable changes are listed here. The format follows
   first and cannot be weakened.
 - `lablink exec -n` / `--no-stdin`: do not forward stdin (see Behaviour
   changes).
-
 - `lablink doctor` tells a machine that is meant to be asleep or off from one
   that should be up and is not. A device with `availability: on_demand` in
   the config that does not answer (SSH timeout, no route, host down, the
   gateway hop closed with no host, or not located) is reported as
   `asleep/off (expected)` instead of RED; a device routed through such a
-  gateway is off too (`gateway orin off (expected)`). Expected-off devices do
+  gateway is off too (`gateway jetson-a off (expected)`). Expected-off devices do
   not count as failures (exit code unaffected, like AWAY devices) and the
   verdict is `standby` (new, exit 0) instead of `ready` when nothing is red,
   yellow or gray but some device is expected off; `ready` means everything is
@@ -500,6 +499,8 @@ Earlier in the 0.3.0 cycle:
 - LabLink no longer starts, restarts or stops a systemd user service whose
   manager runs with a different home or config directory.
 
+[Unreleased]: https://github.com/yusufdxb/lablink/compare/v0.4.4...main
+[0.4.4]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.4
 [0.4.3]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.3
 [0.4.2]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.2
 [0.4.1]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.1

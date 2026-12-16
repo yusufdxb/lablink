@@ -1484,13 +1484,13 @@ mod tests {
 
     // ---- expected-off (availability: on_demand) ----
 
-    /// Today's recorded stderr lines (2026-11-25) and the other ssh failures.
+    /// Stderr lines OpenSSH prints when a host does not answer.
     #[test]
     fn only_not_answering_failures_are_unreachable() {
         for s in [
-            // 5080 asleep, via the ds027827 gateway
+            // a suspended host behind a gateway
             "Connection closed by UNKNOWN port 65535",
-            // orin powered off
+            // a host that is powered off
             "ssh: connect to host 192.168.1.2 port 22: Connection timed out",
             "ssh: connect to host 10.0.0.9 port 22: No route to host",
             "ssh: connect to host 10.0.0.9 port 22: Network is unreachable",
@@ -1540,7 +1540,12 @@ mod tests {
     #[test]
     fn off_report_is_never_red_and_keeps_the_reason() {
         let d = off_report(
-            failed("5080", None, "connection timed out", Availability::OnDemand),
+            failed(
+                "gpu-workstation",
+                None,
+                "connection timed out",
+                Availability::OnDemand,
+            ),
             "connection timed out",
         );
         assert!(d.expected_off);
@@ -1556,7 +1561,10 @@ mod tests {
     #[test]
     fn off_devices_do_not_change_verdict_or_exit_code() {
         let green = dev("a", Color::Green);
-        let off = off_report(failed("5080", None, "x", Availability::OnDemand), "x");
+        let off = off_report(
+            failed("gpu-workstation", None, "x", Availability::OnDemand),
+            "x",
+        );
         let r = Report::new(vec![green.clone()]);
         assert_eq!((r.verdict, r.exit_code()), (Verdict::Ready, exit::OK));
         // Green plus off: standby, exit 0.
@@ -1571,7 +1579,12 @@ mod tests {
         let r = Report::new(vec![green.clone(), away_off]);
         assert_eq!((r.verdict, r.exit_code()), (Verdict::Ready, exit::OK));
         // A real failure still wins, and a plain red device still counts.
-        let red = failed("orin", None, "connection timed out", Availability::Always);
+        let red = failed(
+            "jetson-a",
+            None,
+            "connection timed out",
+            Availability::Always,
+        );
         let r = Report::new(vec![green.clone(), off.clone(), red]);
         assert_eq!(
             (r.verdict, r.exit_code()),
@@ -1587,61 +1600,85 @@ mod tests {
     #[test]
     fn expect_makes_an_on_demand_device_always() {
         let mut cfg = BTreeMap::new();
-        cfg.insert("lab/5080".to_string(), Availability::OnDemand);
-        cfg.insert("lab/orin".to_string(), Availability::OnDemand);
+        cfg.insert("lab/gpu-workstation".to_string(), Availability::OnDemand);
+        cfg.insert("lab/jetson-a".to_string(), Availability::OnDemand);
         let eff = |expect: &[&str], id: &str| {
             let e: Vec<String> = expect.iter().map(|s| s.to_string()).collect();
             effective_availability(&cfg, &e, id)
         };
-        assert_eq!(eff(&[], "lab/5080"), Availability::OnDemand);
-        assert_eq!(eff(&["lab/5080"], "lab/5080"), Availability::Always);
-        assert_eq!(eff(&["LAB/5080"], "lab/5080"), Availability::Always);
-        assert_eq!(eff(&["lab/5080"], "lab/orin"), Availability::OnDemand);
-        assert_eq!(eff(&[], "lab/go2"), Availability::Always);
+        assert_eq!(eff(&[], "lab/gpu-workstation"), Availability::OnDemand);
+        assert_eq!(
+            eff(&["lab/gpu-workstation"], "lab/gpu-workstation"),
+            Availability::Always
+        );
+        assert_eq!(
+            eff(&["LAB/GPU-WORKSTATION"], "lab/gpu-workstation"),
+            Availability::Always
+        );
+        assert_eq!(
+            eff(&["lab/gpu-workstation"], "lab/jetson-a"),
+            Availability::OnDemand
+        );
+        assert_eq!(eff(&[], "lab/robot"), Availability::Always);
     }
 
     #[test]
     fn a_device_behind_an_off_gateway_is_off_too() {
-        let orin = off_report(
-            failed("orin", None, "connection timed out", Availability::OnDemand),
+        let gateway = off_report(
+            failed(
+                "jetson-a",
+                None,
+                "connection timed out",
+                Availability::OnDemand,
+            ),
             "connection timed out",
         );
-        let go2 = failed("go2", Some("orin"), "x", Availability::Always);
+        let robot = failed("robot-a", Some("jetson-a"), "x", Availability::Always);
         let never = |_: &str, _: &str| false;
         let on_demand = |_: &str| Availability::OnDemand;
         let out = propagate_gateway_off(
-            vec![(orin.clone(), true), (go2.clone(), true)],
+            vec![(gateway.clone(), true), (robot.clone(), true)],
             &on_demand,
             &never,
         );
-        let go2o = out.iter().find(|d| d.name == "go2").unwrap();
-        assert!(go2o.expected_off);
-        assert_eq!(go2o.color, Color::Gray);
+        let robot_out = out.iter().find(|d| d.name == "robot-a").unwrap();
+        assert!(robot_out.expected_off);
+        assert_eq!(robot_out.color, Color::Gray);
         assert_eq!(
-            go2o.checks[0].detail,
-            "asleep/off (expected): gateway orin off (expected)"
+            robot_out.checks[0].detail,
+            "asleep/off (expected): gateway jetson-a off (expected)"
         );
-        // The gateway was expected (--expect orin): it is red, so go2 is not off.
-        let orin_red = failed("orin", None, "connection timed out", Availability::Always);
+        // The gateway was expected (--expect jetson-a): it is red, so robot is not off.
+        let gateway_red = failed(
+            "jetson-a",
+            None,
+            "connection timed out",
+            Availability::Always,
+        );
         let out = propagate_gateway_off(
-            vec![(orin_red, true), (go2.clone(), true)],
+            vec![(gateway_red, true), (robot.clone(), true)],
             &on_demand,
             &never,
         );
         assert!(out.iter().all(|d| !d.expected_off));
-        // A go2 that failed a real check (reachable, not a no-answer): untouched.
+        // A robot that failed a real check (reachable, not a no-answer): untouched.
         let out = propagate_gateway_off(
-            vec![(orin.clone(), true), (go2.clone(), false)],
+            vec![(gateway.clone(), true), (robot.clone(), false)],
             &on_demand,
             &never,
         );
-        assert!(!out.iter().find(|d| d.name == "go2").unwrap().expected_off);
+        assert!(
+            !out.iter()
+                .find(|d| d.name == "robot-a")
+                .unwrap()
+                .expected_off
+        );
         // Gateway not in this run: the daemon's state decides, only if on_demand.
         let down = |_: &str, _: &str| true;
-        let out = propagate_gateway_off(vec![(go2.clone(), true)], &on_demand, &down);
+        let out = propagate_gateway_off(vec![(robot.clone(), true)], &on_demand, &down);
         assert!(out[0].expected_off);
         let always = |_: &str| Availability::Always;
-        let out = propagate_gateway_off(vec![(go2, true)], &always, &down);
+        let out = propagate_gateway_off(vec![(robot, true)], &always, &down);
         assert!(!out[0].expected_off);
     }
 
@@ -1656,14 +1693,19 @@ mod tests {
     #[test]
     fn human_report_names_the_off_state_and_json_has_the_flag() {
         let off = off_report(
-            failed("5080", None, "connection timed out", Availability::OnDemand),
+            failed(
+                "gpu-workstation",
+                None,
+                "connection timed out",
+                Availability::OnDemand,
+            ),
             "connection timed out",
         );
         let r = Report::new(vec![dev("a", Color::Green), off]);
         let h = render_human(&r, false);
         assert!(h.starts_with("LAB STANDBY\n"), "{h}");
         assert!(
-            h.contains("5080") && h.contains("asleep/off (expected)"),
+            h.contains("gpu-workstation") && h.contains("asleep/off (expected)"),
             "{h}"
         );
         assert!(!h.contains("RED"), "{h}");

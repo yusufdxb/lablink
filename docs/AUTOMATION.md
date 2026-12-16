@@ -1,7 +1,7 @@
 # Using LabLink from scripts and AI agents
 
-LabLink exists so that a script or an AI coding agent (Claude Code, Codex,
-...) never has to rediscover lab machines, guess IP addresses, or retry SSH by
+LabLink lets a script or an AI coding agent (Claude Code, Codex, ...) connect
+without having to rediscover lab machines, guess IP addresses or retry SSH by
 hand. The daemon already knows which site you are at, where every device is,
 whether its identity is verified, and whether SSH login works.
 
@@ -127,7 +127,9 @@ Use `--json`: LabLink errors always have `"status": "lablink_error"` and an
 
 ## Pinning a version (`version --require`, `update --hold`)
 
-A runbook, preflight or frozen build that depends on one LabLink version
+Not in 0.4.4; available from the next release.
+
+A script, preflight or frozen build that depends on one LabLink version
 (argument placement, stdin handling, JSON) should check it before it runs
 anything, and a machine that must stay on its version should hold updates.
 
@@ -253,7 +255,15 @@ networks and device counts, and the local signals.
 
 ## Doctor (`lablink doctor`)
 
-`lablink doctor [DEVICE...] [--site ID | --all] [--expect DEVICE]... [--json] [--timeout S] [--config PATH]` runs read-only health checks (SSH, GPU, thermal, disk, ROS 2 install, CycloneDDS interface, reachability) and prints a one-screen verdict. By default it checks the devices of the site(s) you are at. Checks come from the `checks:` section of each site in the config (see `config/example.yaml`); a device without an entry gets its profile's default checks (see the README), and otherwise its implicit checks (`ssh`, reach-via-gateway for `ssh: false` devices behind a gateway, or a `network` check from the daemon's state for directly attached `ssh: false` devices). Each device uses one batch SSH session through the same path as `lablink exec` (identity mismatch is a security stop: nothing is run). The checks are fixed command templates; no config value is ever run as a command.
+`lablink doctor [DEVICE...] [--site ID | --all] [--expect DEVICE]... [--json] [--timeout S] [--config PATH]` runs read-only health checks (SSH, GPU, thermal, disk, ROS 2 install, CycloneDDS interface, reachability) and prints a one-screen verdict. By default it checks the devices of the site(s) you are at. Checks come from the `checks:` section of each site in the config (see `config/example.yaml`); a device without an entry gets its profile's default checks (below), and otherwise its implicit checks (`ssh`, reach-via-gateway for `ssh: false` devices behind a gateway, or a `network` check from the daemon's state for directly attached `ssh: false` devices). Each device uses one batch SSH session through the same path as `lablink exec` (identity mismatch is a security stop: nothing is run). The checks are fixed command templates; no config value is ever run as a command.
+
+| Profile | Default checks |
+|---|---|
+| `generic_linux` | disk, temperature |
+| `jetson` | disk, Jetson GPU, temperature |
+| `gpu_workstation` | disk, NVIDIA GPU, temperature |
+| `ros2_host` | disk, ROS 2 |
+| `network_only` | none |
 
 Exit codes: 0 all devices GREEN (`ready`) or none red, yellow or gray but at least one expected off (`standby`), 10 worst is YELLOW (`degraded`), 12 worst is GRAY (not located), 11 any RED (`not_ready`; red outranks gray), 3 daemon unavailable, 4 unknown device, 8 ambiguous name. Devices of AWAY sites (`--all`) are reported with `"away": true` and never count toward the verdict or the exit code.
 
@@ -263,13 +273,13 @@ A machine that is meant to be asleep or powered off (a workstation that suspends
 
 ```yaml
 devices:
-  - name: 5080
+  - name: gpu-workstation
     availability: on_demand   # default: always
 ```
 
 The verdict is `ready` only when every device in scope is up; it is `standby` (exit 0) when nothing is red, yellow or gray but at least one non-AWAY device is expected off. Nothing that should be up is down, but not everything is up: do not treat `standby` as `ready` when the task needs the off machine.
 
-When an `on_demand` device does not answer, doctor reports **`asleep/off (expected)`** instead of RED: `"expected_off": true`, `"color": "gray"`, the `ssh` check is `skip` with `asleep/off (expected): <why>`, and the device **does not count** toward the verdict or the exit code (the same as an AWAY device). RED is reserved for a device that should be up and is not. Only a machine that did not answer counts: the SSH client timed out, had no route, the host is down, or the gateway hop was closed with no host to connect to (`Connection closed by UNKNOWN port 65535`, what a suspended machine behind a gateway looks like), or the daemon has not located it. Everything else stays as before even for an `on_demand` device: host-key or identity mismatch (exit 6, a security stop), authentication failure, `connection refused` (the host is up, its SSH server is not), a session that ran and failed a check, a session that timed out after connecting. A device reached through an off `on_demand` gateway (`go2` via `orin`) that is itself unreachable is off too, with the reason `gateway orin off (expected)`.
+When an `on_demand` device does not answer, doctor reports **`asleep/off (expected)`** instead of RED: `"expected_off": true`, `"color": "gray"`, the `ssh` check is `skip` with `asleep/off (expected): <why>`, and the device **does not count** toward the verdict or the exit code (the same as an AWAY device). RED is reserved for a device that should be up and is not. Only a machine that did not answer counts: the SSH client timed out, had no route, the host is down, or the gateway hop was closed with no host to connect to (`Connection closed by UNKNOWN port 65535`, what a suspended machine behind a gateway looks like), or the daemon has not located it. Everything else stays as before even for an `on_demand` device: host-key or identity mismatch (exit 6, a security stop), authentication failure, `connection refused` (the host is up, its SSH server is not), a session that ran and failed a check, a session that timed out after connecting. A device reached through an off `on_demand` gateway (`robot-a` via `jetson-a`) that is itself unreachable is off too, with the reason `gateway jetson-a off (expected)`.
 
 `--expect DEVICE` (repeatable, `name` or `site/name`) says that device must be up right now: for this run it is treated as `always`, so it is RED if it does not answer, and a device behind it stays GRAY or RED. An unknown name exits 4. If everything in scope is expected off the verdict is `standby` and the exit code is 0. `--expect` on a device that is down gives `not_ready` and exit 11.
 
@@ -281,7 +291,7 @@ Every exit code keeps its meaning; only the set of devices that count changes. A
 {"schema_version": 1, "verdict": "ready|standby|degraded|not_ready", "scope": "Site Alpha",
  "devices": [{"name": "jetson-a", "id": "site-alpha/jetson-a", "site": "site-alpha", "away": false,
    "color": "green", "availability": "always|on_demand", "expected_off": false,
-   "ip": "192.168.10.71", "via": null,
+   "ip": "10.9.0.11", "via": null,
    "checks": [{"id": "ssh", "kind": "ssh", "label": "SSH", "status": "ok|warn|fail|skip", "detail": "host key pinned"}],
    "duration_ms": 812}]}
 ```

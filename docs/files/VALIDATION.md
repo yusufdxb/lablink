@@ -2,8 +2,6 @@
 
 The automated suite uses disposable loopback OpenSSH/SFTP servers, isolated keys and temporary directories. It does not use production device filesystems. Each server is pinned with a generated fixture key; the tests verify that inherited settings cannot weaken that pin.
 
-This document describes the commands and assertions provided by the source. It does not assert that a particular release qualification campaign passed. Test counts, failures, ignored tests, platform exclusions and rendered GUI evidence belong in that campaign's execution record.
-
 ## Build and security gates
 
 Run from the repository root with the recorded Rust toolchain and committed Cargo.lock:
@@ -17,7 +15,7 @@ cargo deny check
 cargo audit --deny warnings
 ```
 
-The `LABLINK_REQUIRE_SFTP_TESTS` setting turns an unavailable sshd into failure. Without it, the SFTP fixture can print SKIP and return early while Rust reports the enclosing test as passed. Record fixture availability and executed assertions. Dependency advisory gate failures must be reported without loosening policy solely to obtain a passing result.
+The `LABLINK_REQUIRE_SFTP_TESTS` setting turns an unavailable sshd into failure. Without it, the SFTP fixture can print SKIP and return early while Rust reports the enclosing test as passed.
 
 Targeted Files commands:
 
@@ -29,7 +27,7 @@ cargo test --locked -p lablink-files --test compatibility
 
 Linux syscall fault tests execute in isolated child processes and inject actual write/fsync errors. Other platforms do not establish those Linux results. The Unix mode-permission assertion in `permission_errors_and_conflict_wait_cancellation` is skipped when the test process runs as root; protocol permission-denial tests provide separate evidence.
 
-Repository cleanroom and upgrade scripts exercise container/package deployment scenarios. Run them only in their intended disposable environments. They must not install over or restart an existing primary installation to satisfy a development test.
+Repository cleanroom and upgrade scripts exercise container/package deployment scenarios. Run them only in disposable environments.
 
 ## Transfer and filesystem evidence
 
@@ -67,9 +65,7 @@ Repository cleanroom and upgrade scripts exercise container/package deployment s
 
 Daemon registry tests separately cover site-aware Files resolution, duplicate keys and mismatched identity. Existing general SSH/security tests remain required; Files tests do not replace them.
 
-## Remaining coverage requirements
-
-Additional hardening regressions:
+## Further hardening tests
 
 | Case | Test | Evidence |
 |---|---|---|
@@ -84,12 +80,5 @@ Additional hardening regressions:
 
 Failed remote cleanup is represented as deliberate retention, since safe remote deletion is not implemented. Crash recovery, same-UID last-instruction local races and power-loss namespace persistence require distinct evidence.
 
-## Linux GUI qualification
-
-Use isolated development binaries, daemon socket, state/config directories and disposable transfer locations. Preserve existing production keys, pinned fingerprints, registrations and installation. Confirm the rendered True Black interface, device selection and site switching, Files activation, local/remote browsing, upload/download, recursive transfer, drag-and-drop, cancel/retry, conflict decisions and visible progress. Verify round-trip SHA-256 through independently hashed files. Exercise matching and incompatible daemon behavior.
-
-Backend tests do not prove GUI interaction. Record actual interaction outcomes and screenshots where available, and label static widget tests, startup-only checks and inaccessible desktop sessions accurately. A small authorized remote-machine regression can supplement loopback tests, but it does not prove hostile-filesystem containment or all GUI cases. No updated binary should be deployed as part of development qualification.
-
-## Result interpretation
-
-Report exact command outcomes, executed test counts, failures, ignored tests, fixture skips, platform exclusions and compiler warnings. Keep security limitations separate from mitigation regressions. Record the source commit, Cargo.lock hash, toolchain and features for any clean-checkout build. Binary equality requires matching hashes; a repeatable build with different hashes is source/build reproducibility evidence, not bit-for-bit reproduction.
+These tests do not drive the desktop app itself. `scripts/capture-readme-gui.py`
+starts a real transfer in the rendered app, with fixture data.

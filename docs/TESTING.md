@@ -1,6 +1,6 @@
 # LabLink tests
 
-Run everything with `cargo test --workspace --locked` (including an opt-in soak test). The ordinary suite needs no robot, lab network or running LabLink.
+Run everything with `cargo test --workspace --locked` (the soak test is opt-in, see below). The ordinary suite needs no robot, lab network or running LabLink.
 Additional foreign-user and kernel permission probes require root in a
 disposable container (see below). All tests isolate state and socket
 directories. The hostile SSH configuration
@@ -104,7 +104,7 @@ recovers after a restart. CI runs it from two baselines: 0.3.0 (built from
 its pinned commit) and the published 0.4.3 `.deb`, fetched and verified by
 `scripts/fetch-release-deb.sh` (the release's `SHA256SUMS` must match a hash
 pinned in `ci.yml`, and the `.deb` must match `SHA256SUMS`). When a new
-release is installed on lab machines, move the second baseline to it.
+release is published, move the second baseline to it.
 
 `scripts/test-daemon-startup-systemd.sh` drives a real systemd user manager
 for a second account (uid 1001, umask 002) in a privileged clean-room

@@ -1,6 +1,7 @@
-# LabLink performance and resource audit
+# LabLink performance
 
-All numbers below were measured on the developers' workstation (x86_64,
+Measured with LabLink 0.2 and not repeated since. All numbers below come from
+one workstation (x86_64,
 Ubuntu 22.04, kernel 6.8) on 2026-10-06 with release builds of LabLink 0.2,
 before sites existed; the per-device check path and the discovery engine
 measured here are unchanged in 0.3 (site detection adds one evaluation per
@@ -17,7 +18,7 @@ network event). Nothing here was measured on a Jetson.
 ## Startup
 
 `lablinkd` logs `startup_ms` (process start to socket ready): 0-19 ms observed
-(11 ms with 3 devices and a fresh cache on the lab network; 0 ms with no
+(11 ms with 3 devices and a fresh cache on a real network; 0 ms with no
 config under systemd).
 
 ## Real-network idle soak (30 minutes)
@@ -26,13 +27,9 @@ config under systemd).
 `scan_interval_s: 120` (a full ICMP sweep of the attached allowlisted /24
 every 2 minutes, which is the dominant cost).
 
-Environment, recorded as found: the workstation on the lab Wi-Fi
-(192.168.10.0/24) and a wired LAN; the robot cable network
-(192.168.50.0/24) was not attached during this run, so it was correctly
-skipped as "not directly attached". Devices: `jetson-a` (a Jetson on the
-robot, reachable over Wi-Fi, SSH login via an existing ControlMaster), `robot-a`
-(not reachable from the workstation; this run predates `via:` support),
-`jetson-b` (absent).
+Environment: the workstation on Wi-Fi and a wired LAN. Of three configured
+devices, one (a Jetson on Wi-Fi) was reachable. A third configured network was
+not attached and was skipped.
 
 | t (s) | RSS (KiB) | threads | fds | CPU total (ms) | tokio tasks | device checks | ICMP | TCP | keyscans | logins | discoveries | cache writes | history events |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|

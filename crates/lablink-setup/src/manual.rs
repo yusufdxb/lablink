@@ -18,8 +18,8 @@ pub enum Target {
 }
 
 impl Target {
-    /// Accepts an IP address or a hostname (`orin`, `orin.local`,
-    /// `orin.tail1234.ts.net`). Surrounding spaces and a trailing dot are
+    /// Accepts an IP address or a hostname (`jetson-a`, `jetson-a.local`,
+    /// `jetson-a.tail1234.ts.net`). Surrounding spaces and a trailing dot are
     /// ignored; anything else is refused with a reason.
     pub fn parse(input: &str) -> Result<Target, String> {
         let s = input.trim();
@@ -58,7 +58,7 @@ impl Target {
 }
 
 /// A LabLink name for the target: the first label of a hostname
-/// (`orin.tail1234.ts.net` -> `orin`), else `device-<address>`.
+/// (`jetson-a.tail1234.ts.net` -> `jetson-a`), else `device-<address>`.
 pub fn suggest_name(t: &Target) -> String {
     let raw = match t {
         Target::Host(h) => normalize_hostname(h)
@@ -199,15 +199,15 @@ mod tests {
         );
         assert_eq!(
             Target::parse("Orin.tail1234.ts.net.").unwrap(),
-            Target::Host("orin.tail1234.ts.net".into())
+            Target::Host("jetson-a.tail1234.ts.net".into())
         );
         for bad in [
             "",
             "10.0.0.256",
             "1.2.3",
-            "nvidia@orin",
-            "orin:22",
-            "orin/x",
+            "nvidia@jetson-a",
+            "jetson-a:22",
+            "jetson-a/x",
             "bad host",
             "127.0.0.1",
             "0.0.0.0",
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn names_are_suggested_from_the_first_label() {
         let n = |s: &str| suggest_name(&Target::parse(s).unwrap());
-        assert_eq!(n("orin.tail1234.ts.net"), "orin");
+        assert_eq!(n("jetson-a.tail1234.ts.net"), "jetson-a");
         assert_eq!(n("Jetson-A.local"), "jetson-a");
         assert_eq!(n("10.0.0.5"), "device-10-0-0-5");
         assert_eq!(n("fd7a::1"), "device-fd7a--1");
@@ -235,11 +235,11 @@ mod tests {
     #[test]
     fn adds_a_valid_configured_device() {
         let mut c = cfg();
-        let t = Target::parse("orin.tail1234.ts.net").unwrap();
-        let id = add_to_config(&mut c, "home", "orin", &t, "nvidia").unwrap();
-        assert_eq!(id, "home/orin");
+        let t = Target::parse("jetson-a.tail1234.ts.net").unwrap();
+        let id = add_to_config(&mut c, "home", "jetson-a", &t, "nvidia").unwrap();
+        assert_eq!(id, "home/jetson-a");
         let d = &c.sites[1].devices[0];
-        assert_eq!(d.hostnames, ["orin.tail1234.ts.net"]);
+        assert_eq!(d.hostnames, ["jetson-a.tail1234.ts.net"]);
         assert_eq!(d.usernames, ["nvidia"]);
         assert!(
             d.ssh && d.host_key_fingerprints.is_empty(),
