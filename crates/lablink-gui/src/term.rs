@@ -196,7 +196,7 @@ fn launch(
 
 /// A launcher that exited inside the grace period failed if it said so by
 /// exit status, or (GNOME Terminal exits 0) by an error line on stderr.
-fn judge_exit(
+pub fn judge_exit(
     program: &str,
     status: std::io::Result<std::process::ExitStatus>,
     stderr: &str,
@@ -480,6 +480,9 @@ pub fn onboarding_command(
         s.push(value);
         s
     };
+    for var in STALE_TERMINAL_ENV {
+        cmd.env_remove(var);
+    }
     cmd.args(flags)
         .arg(lablink)
         .arg(joined("--socket=", socket))
@@ -487,8 +490,25 @@ pub fn onboarding_command(
         .arg(joined("--session=", session))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     Ok(cmd)
+}
+
+/// The start of what the terminal emulator itself writes to stderr, sent when
+/// it closes it. What runs inside the window has its own terminal, so nothing
+/// typed or shown there can appear here. Read to the end on its own thread, so
+/// the emulator never blocks on a full pipe.
+pub fn collect_stderr(child: &mut std::process::Child) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    if let Some(mut e) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = e.by_ref().take(DIAGNOSTIC_MAX).read_to_end(&mut text);
+            let _ = tx.send(String::from_utf8_lossy(&text).into_owned());
+            let _ = std::io::copy(&mut e, &mut std::io::sink());
+        });
+    }
+    rx
 }
 
 pub fn onboarding_terminal(preferred: Option<&str>) -> Result<String, String> {
@@ -567,6 +587,13 @@ mod onboarding_tests {
             assert!(!args.iter().any(|a| *a == "--session" || *a == "-session"));
             assert!(!args.contains(&"-c"));
             assert!(args.contains(&"onboard-ssh"));
+            // Issue #28: a stale GNOME Terminal screen is never passed on.
+            for var in STALE_TERMINAL_ENV {
+                assert!(
+                    cmd.get_envs().any(|(k, v)| k == var && v.is_none()),
+                    "{terminal} inherits {var}"
+                );
+            }
         }
         assert!(onboarding_command("/usr/bin/unknown", &cli, &socket, &session).is_err());
     }

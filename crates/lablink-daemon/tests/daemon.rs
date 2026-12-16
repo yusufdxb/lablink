@@ -668,12 +668,17 @@ fn no_runaway_task_creation() {
     );
     // During scans: bounded by scan_concurrency (32) + baseline, never by range size.
     assert!(peak <= m0.tokio_alive_tasks + 40, "peak {peak}");
-    assert!(
-        m1.open_fds.unwrap() <= m0.open_fds.unwrap() + 4,
-        "fds {:?} -> {:?}",
-        m0.open_fds,
-        m1.open_fds
-    );
+    if cfg!(target_os = "linux") {
+        assert!(
+            m1.open_fds.unwrap() <= m0.open_fds.unwrap() + 4,
+            "fds {:?} -> {:?}",
+            m0.open_fds,
+            m1.open_fds
+        );
+    } else {
+        // Issue #71: the report says "unavailable" instead of failing.
+        assert_eq!((m0.open_fds, m1.open_fds), (None, None));
+    }
     d.stop().unwrap();
 }
 

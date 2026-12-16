@@ -19,47 +19,31 @@ check (`core/paths.rs`, ACLs) and atomic no-replace renames
 **Works** (the tests for these pass on macOS in CI): configuration and its
 validation, sites, host-key pinning and trust, identity-attack handling,
 `status`, `devices`, `inspect`, `resolve`, `ssh`, `exec` (including piped
-stdin), `trust`, `forget`, `doctor`, `version`, and the daemon's
-monitoring, scanning and startup on the networks you allow. The security
-model is the same as on Linux: it lives in the generic code. The macOS
-validated set above covers these areas; file transfers are outside it,
-because the SFTP test binary aborts on macOS (#67, see below).
+stdin), `trust`, `forget`, `doctor`, `version`, file transfers (the SFTP
+engine behind `lablink-files`; the desktop app on top of it is not covered),
+and the daemon's monitoring, scanning and startup on the networks you allow.
+The security model is the same as on Linux: it lives in the generic code.
 
 **Does not work, or works partly:**
 
 | Area | On macOS | Why |
 |---|---|---|
-| Installation and upgrade | no package, `lablink update` refuses ("supports Linux (Ubuntu) only"), the installer refuses | the `.deb` and `install-linux.sh` are Linux-only |
+| Installation and upgrade | no package; `lablink update --check` reports a newer release, but `lablink update` refuses ("supports Linux (Ubuntu) only") and so does the installer | the `.deb` and `install-linux.sh` are Linux-only |
 | Service management | `lablink install-service`, `lablink init` service step and the desktop app's Start button need systemd; nothing installs a launchd agent | `lablink-setup::service` is systemd only |
 | Discovery: network changes | no rtnetlink: no interface/address snapshot and no change events, so the daemon falls back to periodic discovery | `lablink-discovery::netlink` is Linux-only |
 | Discovery: site hints | no Wi-Fi SSID and no gateway MAC from `/proc`; site detection has fewer signals and may stay UNKNOWN where Linux would be ACTIVE | `lablink-platform` reads `/proc` and wireless extensions |
-| Daemon metrics | `lablink metrics` has no process CPU/memory figures | read from `/proc/self` |
+| Daemon metrics | `lablink metrics` has no process memory, thread, descriptor or CPU figures: `?` in text, `null` in JSON; everything else is reported | read from `/proc/self` |
 | Desktop app | not built or tested by CI on macOS; "Open in terminal" knows only Linux terminals | `lablink-gui::term` |
-| Completion | bash completion is generated, but its end-to-end test fails with macOS bash 3.2 | see below |
+| Completion | works with the system bash 3.2, but words appear in alphabetical order | `complete -o nosort` needs bash 4.4 |
 
-**Known test failures on macOS** (first run of the `macos` job; these are
-listed here, and each needs its own fix). Until they are fixed the
-`macos` job runs with `continue-on-error`: it still shows red on every run,
-but does not fail the workflow. Remove `continue-on-error` when the last one
-is fixed. File transfers join the macOS validated set once #67 is fixed.
+**Known test failures on macOS** (each needs its own fix). The `macos` job
+skips these tests by name, so any other macOS failure still fails CI. Drop a
+`--skip` in `.github/workflows/ci.yml` when its issue is fixed.
 
-- `lablink-cli`: four `update_*` tests (they expect the Linux updater; on
-  macOS `lablink update` refuses by design), `bash_script_end_to_end`
-  (completion under the system bash 3.2), and
-  `exec_with_a_terminal_stdin_does_not_forward_or_hang` (a test helper that
-  is not installed on macOS). Issues #68, #69, #70.
-- `lablink-daemon`: `metrics::tests::proc_stats_readable` and
-  `no_runaway_task_creation` (`/proc`), and
-  `a_configuration_on_a_pipe_is_refused` (a pipe on macOS is group-writable
-  by group 20, so `lablinkd --config /dev/stdin` is refused by the
-  trusted-path check: configuration on a pipe does not work on macOS).
-  Issues #71, #73.
-- `lablink-files`: `changed_trust_and_daemon_ambiguity_stop_transfers`
-  aborts the SFTP test binary on a `WouldBlock` socket error (on macOS an
-  accepted socket inherits the listener's non-blocking mode), so the rest of
-  that binary does not run. Issue #67 (priority).
-- `lablink-ssh`: `a_hop_that_leaves_a_process_behind_leaks_nothing` and
-  `signals_to_parent_kill_the_owned_group_and_preserve_status`. Issue #70.
+- `lablink-daemon`: `a_configuration_on_a_pipe_is_refused` (a pipe on macOS is
+  group-writable by group 20, so `lablinkd --config /dev/stdin` is refused by
+  the trusted-path check: configuration on a pipe does not work on macOS).
+  Issue #73.
 
 ## Installing and upgrading on macOS
 
