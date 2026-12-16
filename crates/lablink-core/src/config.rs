@@ -629,7 +629,16 @@ impl Config {
             message,
         };
         // A missing file stays an I/O error (NotFound), which callers handle.
-        std::fs::metadata(path).map_err(io)?;
+        let found = std::fs::metadata(path).map_err(io)?;
+        // A pipe is refused for what it is, not for its permission bits:
+        // macOS resolves `/dev/stdin` to a group-writable node, and advice to
+        // chmod it would be wrong.
+        if std::os::unix::fs::FileTypeExt::is_fifo(&found.file_type()) {
+            return Err(refuse(format!(
+                "refusing the configuration: cannot check {}: it is a pipe, not a file",
+                path.display()
+            )));
+        }
         // The configuration names the programs LabLink runs and the keys it
         // trusts, so a file another user could have written is refused, and
         // so is anything that cannot be resolved to a file (`/dev/stdin` on

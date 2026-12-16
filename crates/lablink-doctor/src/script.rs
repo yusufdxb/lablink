@@ -6,6 +6,7 @@
 //! publishes or runs a user-supplied command.
 
 use lablink_core::checks::CheckSpec;
+use lablink_core::net::PING_WAIT_1S;
 use lablink_ssh::shell_quote;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -57,7 +58,7 @@ pub fn build_script(entries: &[ScriptEntry]) -> Result<String, String> {
                 let ip = e
                     .reach_ip
                     .ok_or_else(|| "reach check without an address".to_string())?;
-                let _ = writeln!(s, "ping -c 3 -W 1 {ip} 2>&1");
+                let _ = writeln!(s, "ping -c 3 {PING_WAIT_1S} {ip} 2>&1");
             }
         }
         s.push_str("echo \"@@rc:$?@@\"\n");
@@ -789,6 +790,30 @@ mod tests {
         }
         assert!(s.contains("echo @@lablink:5:dds@@") && s.trim_end().ends_with(END_MARKER));
         assert!(s.contains("df -P /home/x-1 2>&1"));
+    }
+
+    /// Issue #92: `ping -W` is in seconds on Linux and milliseconds on macOS.
+    #[test]
+    fn reach_waits_one_second_for_ping_on_every_system() {
+        let spec = CheckSpec::Reach(ReachCheck::default());
+        let script = build_script(&[ScriptEntry {
+            idx: 0,
+            spec: &spec,
+            reach_ip: Some("192.0.2.7".parse().unwrap()),
+        }])
+        .unwrap();
+        for (system, wait) in [("Linux", 1), ("Darwin", 1000), ("FreeBSD", 1000)] {
+            let o = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!(
+                    "uname() {{ echo {system}; }}; ping() {{ echo \"ping $*\"; }}; {script}"
+                ))
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&o.stdout);
+            let want = format!("ping -c 3 -W {wait} 192.0.2.7");
+            assert!(out.lines().any(|l| l == want), "{system}: {out}");
+        }
     }
 
     #[test]
