@@ -18,6 +18,12 @@ All notable changes are listed here. The format follows
   `--check` still reports. Any hold file holds, including one written by hand
   or one that cannot be parsed.
 
+### Fixed
+
+- `lablink update --check` works on macOS: it only reads the latest release's
+  version. `lablink update` itself still refuses there
+  ([#68](https://github.com/yusufdxb/lablink/issues/68)).
+
 ## [0.4.4] - 2026-11-25
 
 ### Behaviour changes
