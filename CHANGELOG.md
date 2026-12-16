@@ -36,6 +36,9 @@ All notable changes are listed here. The format follows
   a stale GNOME Terminal screen, and a terminal that does not open shows its
   own error instead of "cancelled" ("Open in terminal" was fixed in the same
   way before) ([#28](https://github.com/yusufdxb/lablink/issues/28)).
+- `lablink update --check` works on macOS: it only reads the latest release's
+  version. `lablink update` itself still refuses there
+  ([#68](https://github.com/yusufdxb/lablink/issues/68)).
 
 ## [0.4.4] - 2026-11-25
 

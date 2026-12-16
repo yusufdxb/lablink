@@ -1456,6 +1456,18 @@ fn offline_lablink(dir: &Path, args: &[&str]) -> Command {
 
 const FIXTURE_INSTALLER: &str = "main() {\n    readonly RELEASE_VERSION='99.0.0'\n    printf '%s\\n' ran \"$@\" > \"$UPDATE_FIXTURE_OUT\"\n    exit 7\n}\nmain \"$@\"\n";
 
+/// Off Linux, `lablink update` without `--check` refuses (issue #68): exit 1,
+/// the documented message, and the installer never runs.
+fn assert_update_unsupported(o: &Output, ran: &Path) {
+    assert_eq!(code(o), exit::FAILURE, "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("supports Linux (Ubuntu) only"), "{err}");
+    assert!(
+        !ran.exists(),
+        "a refused update must never run the installer"
+    );
+}
+
 #[test]
 fn update_check_reports_a_newer_release_without_running_it() {
     let (o, ran, _d) = update_with(FIXTURE_INSTALLER, &["--check"]);
@@ -1474,6 +1486,13 @@ fn update_check_when_up_to_date() {
 
 #[test]
 fn update_runs_the_installer_with_bash_and_returns_its_exit_code() {
+    if !cfg!(target_os = "linux") {
+        for args in [&[][..], &["--migrate"][..]] {
+            let (o, ran, _d) = update_with(FIXTURE_INSTALLER, args);
+            assert_update_unsupported(&o, &ran);
+        }
+        return;
+    }
     let (o, ran, _d) = update_with(FIXTURE_INSTALLER, &[]);
     assert_eq!(code(&o), 7, "{o:?}");
     assert_eq!(std::fs::read_to_string(&ran).unwrap(), "ran\n");
@@ -1484,7 +1503,14 @@ fn update_runs_the_installer_with_bash_and_returns_its_exit_code() {
 
 #[test]
 fn update_refuses_an_installer_without_a_release() {
+    let (o, ran, _d) = update_with("echo nothing\n", &["--check"]);
+    assert_eq!(code(&o), 1, "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("names no release"));
+    assert!(!ran.exists());
     let (o, ran, _d) = update_with("echo nothing\n", &[]);
+    if !cfg!(target_os = "linux") {
+        return assert_update_unsupported(&o, &ran);
+    }
     assert_eq!(code(&o), 1, "{o:?}");
     assert!(String::from_utf8_lossy(&o.stderr).contains("names no release"));
     assert!(!ran.exists());
@@ -1535,6 +1561,9 @@ fn update_hold_refuses_until_unhold() {
         .unwrap();
     assert_eq!(code(&o), 0, "{o:?}");
     let (o, ran) = update_in(d.path(), FIXTURE_INSTALLER, &[]);
+    if !cfg!(target_os = "linux") {
+        return assert_update_unsupported(&o, &ran);
+    }
     assert_eq!(code(&o), 7, "fixture installer's own exit code: {o:?}");
     assert!(ran.exists(), "after --unhold the installer runs again");
 }

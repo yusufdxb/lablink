@@ -28,7 +28,7 @@ The security model is the same as on Linux: it lives in the generic code.
 
 | Area | On macOS | Why |
 |---|---|---|
-| Installation and upgrade | no package, `lablink update` refuses ("supports Linux (Ubuntu) only"), the installer refuses | the `.deb` and `install-linux.sh` are Linux-only |
+| Installation and upgrade | no package; `lablink update --check` reports a newer release, but `lablink update` refuses ("supports Linux (Ubuntu) only") and so does the installer | the `.deb` and `install-linux.sh` are Linux-only |
 | Service management | `lablink install-service`, `lablink init` service step and the desktop app's Start button need systemd; nothing installs a launchd agent | `lablink-setup::service` is systemd only |
 | Discovery: network changes | no rtnetlink: no interface/address snapshot and no change events, so the daemon falls back to periodic discovery | `lablink-discovery::netlink` is Linux-only |
 | Discovery: site hints | no Wi-Fi SSID and no gateway MAC from `/proc`; site detection has fewer signals and may stay UNKNOWN where Linux would be ACTIVE | `lablink-platform` reads `/proc` and wireless extensions |
@@ -40,8 +40,6 @@ The security model is the same as on Linux: it lives in the generic code.
 skips these tests by name, so any other macOS failure still fails CI. Drop a
 `--skip` in `.github/workflows/ci.yml` when its issue is fixed.
 
-- `lablink-cli`: four `update_*` tests (they expect the Linux updater; on
-  macOS `lablink update` refuses by design). Issue #68.
 - `lablink-daemon`: `via_command_runs_in_a_real_shell` (the gateway command
   exits 127 on macOS). Issue #72.
 - `lablink-daemon`: `a_configuration_on_a_pipe_is_refused` (a pipe on macOS is
