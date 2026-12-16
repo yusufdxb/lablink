@@ -180,7 +180,8 @@ pub fn cmd_update(state_dir: &Path, check: bool, migrate: bool, installer: Optio
             ),
         ));
     }
-    if !cfg!(target_os = "linux") {
+    // `--check` only reads the release's version, so it works everywhere.
+    if !cfg!(target_os = "linux") && !check {
         return Err(fail(
             "`lablink update` supports Linux (Ubuntu) only; see docs/INSTALL.md.",
         ));
@@ -205,7 +206,12 @@ pub fn cmd_update(state_dir: &Path, check: bool, migrate: bool, installer: Optio
             );
         }
         if newer {
-            println!("LabLink {latest} is available (this is {current}). Run `lablink update` to install it.");
+            let how = if cfg!(target_os = "linux") {
+                "Run `lablink update` to install it."
+            } else {
+                "See docs/PORTABILITY.md to build and install it."
+            };
+            println!("LabLink {latest} is available (this is {current}). {how}");
             return Ok(UPDATE_AVAILABLE);
         }
         println!("LabLink {current} is up to date (latest release: {latest}).");
