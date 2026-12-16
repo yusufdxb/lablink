@@ -19,11 +19,10 @@ check (`core/paths.rs`, ACLs) and atomic no-replace renames
 **Works** (the tests for these pass on macOS in CI): configuration and its
 validation, sites, host-key pinning and trust, identity-attack handling,
 `status`, `devices`, `inspect`, `resolve`, `ssh`, `exec` (including piped
-stdin), `trust`, `forget`, `doctor`, `version`, and the daemon's
-monitoring, scanning and startup on the networks you allow. The security
-model is the same as on Linux: it lives in the generic code. The macOS
-validated set above covers these areas; file transfers are outside it,
-because the SFTP test binary aborts on macOS (#67, see below).
+stdin), `trust`, `forget`, `doctor`, `version`, file transfers (the SFTP
+engine behind `lablink-files`; the desktop app on top of it is not covered),
+and the daemon's monitoring, scanning and startup on the networks you allow.
+The security model is the same as on Linux: it lives in the generic code.
 
 **Does not work, or works partly:**
 
@@ -37,29 +36,20 @@ because the SFTP test binary aborts on macOS (#67, see below).
 | Desktop app | not built or tested by CI on macOS; "Open in terminal" knows only Linux terminals | `lablink-gui::term` |
 | Completion | bash completion is generated, but its end-to-end test fails with macOS bash 3.2 | see below |
 
-**Known test failures on macOS** (first run of the `macos` job; these are
-listed here, and each needs its own fix). Until they are fixed the
-`macos` job runs with `continue-on-error`: it still shows red on every run,
-but does not fail the workflow. Remove `continue-on-error` when the last one
-is fixed. File transfers join the macOS validated set once #67 is fixed.
+**Known test failures on macOS** (each needs its own fix). The `macos` job
+skips these tests by name, so any other macOS failure still fails CI. Drop a
+`--skip` in `.github/workflows/ci.yml` when its issue is fixed.
 
 - `lablink-cli`: four `update_*` tests (they expect the Linux updater; on
-  macOS `lablink update` refuses by design), `bash_script_end_to_end`
-  (completion under the system bash 3.2), and
-  `exec_with_a_terminal_stdin_does_not_forward_or_hang` (a test helper that
-  is not installed on macOS). Issues #68, #69, #70.
-- `lablink-daemon`: `via_command_runs_in_a_real_shell`
-  (the gateway command exits 127 on macOS), and
-  `a_configuration_on_a_pipe_is_refused` (a pipe on macOS is group-writable
-  by group 20, so `lablinkd --config /dev/stdin` is refused by the
-  trusted-path check: configuration on a pipe does not work on macOS).
-  Issues #72, #73.
-- `lablink-files`: `changed_trust_and_daemon_ambiguity_stop_transfers`
-  aborts the SFTP test binary on a `WouldBlock` socket error (on macOS an
-  accepted socket inherits the listener's non-blocking mode), so the rest of
-  that binary does not run. Issue #67 (priority).
-- `lablink-ssh`: `a_hop_that_leaves_a_process_behind_leaks_nothing` and
-  `signals_to_parent_kill_the_owned_group_and_preserve_status`. Issue #70.
+  macOS `lablink update` refuses by design). Issue #68.
+- `lablink-cli`: `bash_script_end_to_end` (completion under the system bash
+  3.2). Issue #69.
+- `lablink-daemon`: `via_command_runs_in_a_real_shell` (the gateway command
+  exits 127 on macOS). Issue #72.
+- `lablink-daemon`: `a_configuration_on_a_pipe_is_refused` (a pipe on macOS is
+  group-writable by group 20, so `lablinkd --config /dev/stdin` is refused by
+  the trusted-path check: configuration on a pipe does not work on macOS).
+  Issue #73.
 
 ## Installing and upgrading on macOS
 
