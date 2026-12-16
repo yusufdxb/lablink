@@ -64,6 +64,7 @@ All notable changes are listed here. The format follows
   desktop app uses to read the desktop's appearance and button layout).
   Recommended only: without it the app falls back to a dark System Default
   and the default button layout.
+- Desktop app: built with egui 0.37 (was 0.36).
 
 ## [0.4.4] - 2026-11-25
 
