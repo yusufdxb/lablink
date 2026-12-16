@@ -18,6 +18,12 @@ All notable changes are listed here. The format follows
   `--check` still reports. Any hold file holds, including one written by hand
   or one that cannot be parsed.
 
+### Fixed
+
+- Devices behind a gateway that has no `timeout` command, such as a Mac: the
+  SSH port check works instead of always ending in "command not found"
+  ([#72](https://github.com/yusufdxb/lablink/issues/72)).
+
 ## [0.4.4] - 2026-11-25
 
 ### Behaviour changes

@@ -389,9 +389,14 @@ pub fn via_probe_command(ip: IpAddr, port: Option<u16>) -> String {
         "out=$(ping -n -c 1 -W 1 {ip} 2>/dev/null); p=$?; r=$(printf '%s' \"$out\" | sed -n 's/.*time=\\([0-9.]*\\).*/\\1/p' | head -n 1);"
     );
     match port {
-        Some(port) => s.push_str(&format!(
-            " timeout 3 bash -c 'exec 3<>/dev/tcp/{ip}/{port}' >/dev/null 2>&1; t=$?;"
-        )),
+        Some(port) => {
+            // Gateways without timeout(1), such as macOS, get the same limit
+            // from a watchdog, and 124 like timeout's own exit status.
+            let dial = format!("bash -c 'exec 3<>/dev/tcp/{ip}/{port}' >/dev/null 2>&1");
+            s.push_str(&format!(
+                " if command -v timeout >/dev/null 2>&1; then timeout 3 {dial}; t=$?; else {dial} & c=$!; (sleep 3; kill $c) >/dev/null 2>&1 & w=$!; wait $c 2>/dev/null; t=$?; kill $w 2>/dev/null; [ $t -gt 128 ] && t=124; fi;"
+            ));
+        }
         None => s.push_str(" t=-;"),
     }
     s.push_str(" echo \"lablink-via ping=$p rtt=$r tcp=$t\"");
@@ -592,5 +597,44 @@ mod tests {
             parse_via_output(&String::from_utf8_lossy(&o.stdout)).expect("parseable");
         assert_eq!(ping, 0, "loopback answers ping");
         assert_eq!(tcp, Some(1), "port 1 on loopback is closed (refused)");
+    }
+
+    /// [localhost] Issue #72: macOS has no timeout(1). Run the snippet with a
+    /// $PATH that lacks it: open, refused and silent ports are still told apart.
+    #[test]
+    fn via_command_works_on_a_gateway_without_timeout() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        for tool in ["ping", "sed", "head", "sleep", "bash"] {
+            let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|d| d.join(tool))
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| panic!("{tool} not found"));
+            symlink(real, dir.path().join(tool)).unwrap();
+        }
+        let probe = |port: u16| {
+            let o = std::process::Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    &via_probe_command("127.0.0.1".parse().unwrap(), Some(port)),
+                ])
+                .env("PATH", dir.path())
+                .output()
+                .unwrap();
+            parse_via_output(&String::from_utf8_lossy(&o.stdout))
+                .expect("parseable")
+                .2
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_eq!(probe(listener.local_addr().unwrap().port()), Some(0));
+        assert_eq!(probe(1), Some(1));
+        // A connection attempt that never answers: stopped after 3 s.
+        let bash = dir.path().join("bash");
+        std::fs::remove_file(&bash).unwrap();
+        std::fs::write(&bash, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(probe(1), Some(124));
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }
