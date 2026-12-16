@@ -18,6 +18,11 @@ All notable changes are listed here. The format follows
   `--check` still reports. Any hold file holds, including one written by hand
   or one that cannot be parsed.
 
+### Fixed
+
+- Desktop app, Sites tab: a network's name is shown whole; "bench-lan" was
+  cut to "benc" ([#65](https://github.com/yusufdxb/lablink/issues/65)).
+
 ## [0.4.4] - 2026-11-25
 
 ### Behaviour changes
