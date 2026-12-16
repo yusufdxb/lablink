@@ -78,6 +78,25 @@ jobs:
           key: msrv
       - run: cargo "+$MSRV" check --workspace --all-targets --locked
 
+  # macOS runs LabLink (a MacBook in the lab) but has no package, installer
+  # or service management; see docs/PORTABILITY.md. This builds and tests the
+  # crates that have macOS code paths (core/paths.rs ACL check,
+  # files/fs.rs renameatx_np) and the CLI and daemon on top of them. The GUI
+  # and the Linux-only setup paths are not covered here.
+  macos:
+    timeout-minutes: 60
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon --all-targets
+      - run: >-
+          cargo test --locked --no-fail-fast
+          -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon
+
   dependencies:
     timeout-minutes: 60
     runs-on: ubuntu-24.04
@@ -85,7 +104,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b # v2.89.0
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-deny@0.20.2,cargo-audit@0.22.2
       - run: cargo deny check
@@ -133,6 +152,14 @@ jobs:
             echo "$(basename "$b"): GLIBC_$v"
             [ "$(printf '%s\n2.31\n' "$v" | sort -V | tail -1)" = 2.31 ]
           done
+      - name: package relationships
+        run: |
+          deb=$(ls dist/lablink_*_amd64.deb)
+          rec=$(dpkg-deb -f "$deb" Recommends)
+          echo "Recommends: $rec"
+          [ "$rec" = "bash-completion, dbus-bin | dbus" ]
+          # dbus-send is optional for the desktop app; never a hard dependency.
+          ! dpkg-deb -f "$deb" Depends | grep -qw dbus
       - name: checksums cover every artifact
         run: |
           cd dist && sha256sum -c SHA256SUMS

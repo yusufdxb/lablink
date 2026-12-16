@@ -259,7 +259,7 @@ Exit codes: 0 all devices GREEN (`ready`) or none red, yellow or gray but at lea
 
 ### Expected off (`availability: on_demand`)
 
-A machine that is meant to be asleep or powered off (a workstation that suspends, a Jetson that is switched off between sessions) is not a failure. Mark it in the config:
+A machine that is meant to be asleep or powered off (a workstation that suspends, a Jetson that is switched off between uses) is not a failure. Mark it in the config:
 
 ```yaml
 devices:

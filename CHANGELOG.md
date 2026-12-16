@@ -6,6 +6,15 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659
+  (serde_json): serde_json 1.0.154 to 1.0.157. LabLink did not reach the
+  affected code: it does not enable serde_json's `raw_value` feature and has
+  no maps with boolean keys.
+- Replaces the yanked serde 1.0.229 and pin-project-lite 0.2.17 with 1.0.230
+  and 0.2.19.
+
 ### Added
 
 - `lablink version --require RANGE` (e.g. `">=0.4.3,<0.4.4"`): exit 0 when the
@@ -17,6 +26,44 @@ All notable changes are listed here. The format follows
   code `update_held`) and the official installer refuses before downloading;
   `--check` still reports. Any hold file holds, including one written by hand
   or one that cannot be parsed.
+
+### Fixed
+
+- Bash completion works with bash 3.2 (the macOS system bash): it used
+  `mapfile` and `complete -o nosort`, which bash 3.2 does not have, so nothing
+  was completed ([#69](https://github.com/yusufdxb/lablink/issues/69)).
+- Desktop app, SSH onboarding: the authentication terminal no longer inherits
+  a stale GNOME Terminal screen, and a terminal that does not open shows its
+  own error instead of "cancelled" ("Open in terminal" was fixed in the same
+  way before) ([#28](https://github.com/yusufdxb/lablink/issues/28)).
+- `lablink update --check` works on macOS: it only reads the latest release's
+  version. `lablink update` itself still refuses there
+  ([#68](https://github.com/yusufdxb/lablink/issues/68)).
+- Devices behind a gateway that has no `timeout` command, such as a Mac: the
+  SSH port check works instead of always ending in "command not found"
+  ([#72](https://github.com/yusufdxb/lablink/issues/72)).
+- Checks that run `ping` on another machine (devices behind a gateway, and the
+  doctor's `reach` check) wait 1 second for a reply on a Mac too. There
+  `ping -W 1` means 1 millisecond, so a slower device could look offline
+  ([#92](https://github.com/yusufdxb/lablink/issues/92)).
+- A configuration on a pipe (`--config /dev/stdin`, `<(...)`) is refused with
+  the same reason on every system. On macOS the message blamed the pipe's
+  permissions ([#73](https://github.com/yusufdxb/lablink/issues/73)).
+- Desktop app, Sites tab: a network's name is shown whole; "bench-lan" was
+  cut to "benc" ([#65](https://github.com/yusufdxb/lablink/issues/65)).
+- Desktop app on GNOME Wayland: proper window decorations (title, Adwaita
+  minimize/maximize/close, the desktop's button layout, drag, double-click
+  maximize, edge resize) instead of winit's bare fallback frame.
+- Desktop app: System Default follows the desktop's light/dark preference
+  on Linux (it was always dark). Read from the desktop portal at startup and
+  when the window regains focus.
+
+### Changed
+
+- The `.deb` now recommends `dbus-bin | dbus` (for `dbus-send`, which the
+  desktop app uses to read the desktop's appearance and button layout).
+  Recommended only: without it the app falls back to a dark System Default
+  and the default button layout.
 
 ## [0.4.4] - 2026-11-25
 
