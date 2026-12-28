@@ -1,5 +1,4 @@
-# Invalid PEM strings used to test redaction, not usable private keys.
-# Reviewed at the exact historical commit and line; OpenSSL rejects both.
+# An invalid PEM string used to test redaction, not a usable private key.
+# Reviewed at the exact historical commit and line; OpenSSL rejects it.
 # New findings in these files or other commits remain subject to scanning.
-1431b14731d3117d1c0d69814676e25341864862:crates/lablink-ros/src/diagnose/tests.rs:private-key:577
-1431b14731d3117d1c0d69814676e25341864862:crates/lablink-ros/src/redact.rs:private-key:182
+84e55793b8963f5aefbf7a27183db2469c23a73b:crates/lablink-ros/src/redact.rs:private-key:182

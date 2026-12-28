@@ -83,7 +83,7 @@ The first release after 0.4.4. It includes 0.4.5.
 - App, Health: a device without a type gets the checks of a computer (disk,
   temperature), not only of its SSH login. `lablink doctor` is unchanged.
 
-## [0.4.5]
+## 0.4.5
 
 Not released on its own; part of 0.4.6.
 
@@ -698,7 +698,8 @@ Earlier in the 0.3.0 cycle:
 - LabLink no longer starts, restarts or stops a systemd user service whose
   manager runs with a different home or config directory.
 
-[Unreleased]: https://github.com/yusufdxb/lablink/compare/v0.4.4...main
+[Unreleased]: https://github.com/yusufdxb/lablink/compare/v0.4.6...main
+[0.4.6]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.6
 [0.4.4]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.4
 [0.4.3]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.3
 [0.4.2]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.2
