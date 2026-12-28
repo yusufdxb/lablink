@@ -368,6 +368,9 @@ pub struct RosPanel {
     topics: String,
     topics_for: Option<String>,
     confirm_disconnect: bool,
+    /// Approved here for a connection that has not worked yet. Each approval
+    /// runs one connect, and that one may need another approval as well.
+    given: Option<(String, Vec<Permission>)>,
     forwarding: Option<Forwarding>,
     /// Asked whether commands shall be limited, which only a relay can.
     confirm_limit: bool,
@@ -462,6 +465,9 @@ impl RosPanel {
         match ev {
             Event::Profiles(l, settings) => {
                 self.loaded = true;
+                // Used, or the connection is gone: asked again the next time.
+                self.given
+                    .take_if(|(d, _)| !l.iter().any(|(p, _)| p.device == *d && !p.state.works()));
                 // The mode was changed elsewhere (`lablink ros`): it is
                 // followed, unless another one is chosen here and waiting.
                 let stored = |r: &Self| {
@@ -935,6 +941,7 @@ impl RosPanel {
         stored: Option<Mode>,
         send: Option<Vec<String>>,
     ) -> Action {
+        self.given = None;
         let topics = self.topic_list();
         let mode = (self.mode != stored).then_some(self.mode);
         self.start(
@@ -949,6 +956,24 @@ impl RosPanel {
                 send,
             },
         )
+    }
+
+    /// One more approval for this connection: with those given before it.
+    fn approve(&mut self, id: &str, perm: Permission, stored: Vec<Permission>) -> Vec<Permission> {
+        let mut given = self.given.take().filter(|(d, _)| d == id);
+        let list = &mut given.get_or_insert_with(|| (id.into(), vec![])).1;
+        if !list.contains(&perm) {
+            list.push(perm);
+        }
+        let mut allow = stored;
+        allow.extend(
+            list.iter()
+                .filter(|p| !allow.contains(p))
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        self.given = given;
+        allow
     }
 
     /// After the dialog that says what it means, and from nowhere else.
@@ -1032,9 +1057,8 @@ impl RosPanel {
                 }
                 ui.add_space(6.0);
                 if ui.add_enabled(can, kit::primary(button)).clicked() {
-                    // For this one run; a stored permission is `lablink ros policy`.
-                    let mut allow = p.policy.granted(now_ms());
-                    allow.push(perm);
+                    // Not stored; a stored permission is `lablink ros policy`.
+                    let allow = self.approve(id, perm, p.policy.granted(now_ms()));
                     out.push(self.start(
                         id,
                         Cmd::Connect {
@@ -2165,6 +2189,32 @@ mod tests {
         assert!(r.busy.is_some() && !r.profiles.is_empty());
         r.handle(Event::Done(Err("daemon is down".into())));
         assert!(r.busy.is_none() && r.error.as_deref() == Some("daemon is down"));
+    }
+
+    /// A new Mac, or a computer without the robot's ROS, may need a download
+    /// and a relay: the second approval must not undo the first.
+    #[test]
+    fn approvals_add_up_until_the_connection_works() {
+        use Permission::*;
+        let mut r = RosPanel::default();
+        let ends = |r: &mut RosPanel, s| {
+            r.handle(Event::Profiles(
+                vec![with_report(profile(s))],
+                Settings::default(),
+            ))
+        };
+        let id = profile(State::ActionRequired).device;
+        assert_eq!(r.approve(&id, Download, vec![]), [Download]);
+        ends(&mut r, State::ActionRequired);
+        assert_eq!(r.approve(&id, Relay, vec![]), [Download, Relay]);
+        assert_eq!(r.approve(&id, Relay, vec![Relay]), [Relay, Download]);
+        assert_eq!(r.approve("lab/other", Relay, vec![]), [Relay], "one robot");
+        assert_eq!(r.approve(&id, Download, vec![]), [Download]);
+        ends(&mut r, State::Connected);
+        assert_eq!(r.approve(&id, Relay, vec![]), [Relay], "used up");
+        r.approve(&id, Download, vec![]);
+        r.connect(&id, vec![], None, None);
+        assert_eq!(r.approve(&id, Relay, vec![]), [Relay], "started again");
     }
 
     /// What a person may be about to click stays where it is while a connect

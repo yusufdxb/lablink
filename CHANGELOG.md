@@ -54,6 +54,8 @@ The first release after 0.4.4. It includes 0.4.5.
 - ROS Connect on macOS: when macOS keeps LabLink off the local network, that is
   the reason given, with the setting to change; before, it was something else.
   "No ROS 2 installation" is no longer the reason right after installing it.
+- App, ROS Connect: a robot that needed both a download and a relay asked for
+  the one and the other in turn, without end.
 - ROS Connect on macOS: where the robot's packets do not arrive, a Linux
   firewall rule was offered, which a Mac cannot use. The relay is offered now.
 - ROS Connect took a shell whose text mentions `--ros-args` for a ROS node and
