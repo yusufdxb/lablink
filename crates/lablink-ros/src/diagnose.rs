@@ -675,9 +675,11 @@ fn network(f: &Facts, managed: Option<&EnvSpec>, out: &mut Causes) {
                     }
                 ),
             );
-            c.hint = Some(format!(
-                "On {who}: allow UDP {lo}-{hi} from {from}, e.g. `sudo ufw allow proto udp from {from} to any port {lo}:{hi}`."
-            ));
+            c.hint = Some(if ins.firewall.macos {
+                format!("{ON_A_MAC} if the firewall is on (System Settings, Network, Firewall), let the ROS programs receive connections. A router between two networks blocks UDP {lo}-{hi} from {from} as well.")
+            } else {
+                format!("On {who}: allow UDP {lo}-{hi} from {from}, e.g. `sudo ufw allow proto udp from {from} to any port {lo}:{hi}`.")
+            });
             c.evidence = ev.clone();
             c.finding = Some("asymmetric-path".into());
         }
@@ -1701,6 +1703,9 @@ pub struct Remedy {
     pub restart: Option<Side>,
 }
 
+/// How the advice about a Mac's own firewall begins: there LabLink adds no rule.
+const ON_A_MAC: &str = "On this Mac:";
+
 pub fn remedy(c: &Cause) -> Option<Remedy> {
     use Code::*;
     let by_lablink = |permission, what: &str, restart| {
@@ -1721,7 +1726,7 @@ pub fn remedy(c: &Cause) -> Option<Remedy> {
         })
     };
     match (c.code, c.side) {
-        (FirewallHere, _) => by_lablink(
+        (FirewallHere, _) if !c.hint.as_deref().is_some_and(|h| h.starts_with(ON_A_MAC)) => by_lablink(
             Some(Permission::Firewall),
             "one firewall rule on this computer, for the robot's address and the DDS ports of its domain",
             None,

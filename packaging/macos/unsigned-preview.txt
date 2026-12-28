@@ -4,16 +4,19 @@ This preview is not signed with an Apple Developer ID and Apple has not checked
 it. macOS therefore blocks it the first time. Install it only if you downloaded
 it from the LabLink releases page and its checksum matches:
 
+    cd ~/Downloads
     shasum -a 256 -c SHA256SUMS --ignore-missing
 
 To install:
 
 1. Drag LabLink to Applications.
-2. Open LabLink. macOS says that it was not opened. Click Done.
-3. Open System Settings, Privacy & Security, scroll down to the message about
-   LabLink, and click Open Anyway. Confirm with your password.
-4. macOS asks for access to the local network, for the app and for its
-   background service. Click Allow both times.
+2. Open LabLink. macOS says "LabLink" Not Opened. Click Done, not the
+   highlighted Move to Trash.
+3. Open System Settings, Privacy & Security, scroll down to Security, and click
+   Open Anyway beside the message about LabLink. macOS asks once more: click
+   Open Anyway again, then enter an administrator's name and password.
+4. macOS asks for access to the local network, for lablinkd (LabLink's
+   background service) and later for LabLink. Click Allow both times.
 
 This allows LabLink only. Do not turn Gatekeeper off.
 A new version has to be allowed again.

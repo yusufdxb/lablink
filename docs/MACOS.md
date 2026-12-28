@@ -16,18 +16,29 @@ Apple has not checked it, so macOS blocks a downloaded copy until you allow it.
 1. Download `LabLink-<version>-arm64-unsigned-preview.dmg` and `SHA256SUMS` from
    the release page into one folder, and check the image there:
 
+       cd ~/Downloads
        shasum -a 256 -c SHA256SUMS --ignore-missing
 
+   It says `OK` for the image. macOS may ask whether Terminal may read the
+   Downloads folder: click Allow.
 2. Open the image and drag LabLink to Applications (`~/Applications` also works,
    see below).
-3. Open LabLink. macOS says that it was not opened: click Done. Then click
-   **Open Anyway** in System Settings, Privacy & Security, and confirm. This
-   allows LabLink only. Do not turn Gatekeeper off.
-4. Use LabLink, or run its command once:
+3. Open LabLink. macOS says "LabLink" Not Opened: click **Done**, not the
+   highlighted Move to Trash.
+4. Open System Settings, Privacy & Security, scroll down to Security, and click
+   **Open Anyway** beside "LabLink" was blocked to protect your Mac. macOS asks
+   once more: click **Open Anyway** again (not Move to Trash), then enter the
+   name and password of an administrator. LabLink opens. This allows LabLink
+   only. Do not turn Gatekeeper off.
+5. Follow the setup in the app. It also starts the background service. macOS
+   says that `lablinkd` can run in the background, and asks for access to the
+   local network ([twice](#the-background-service)): click Allow.
 
-       ~/Applications/LabLink.app/Contents/MacOS/lablink install-cli
-       lablink init
-       lablink install-service
+To use the command in Terminal as well, or instead of the setup in the app:
+
+    /Applications/LabLink.app/Contents/MacOS/lablink install-cli
+    lablink init               # not after the setup in the app
+    lablink install-service    # not after the setup in the app
 
 The checksum shows that the download is intact, not who made it. To avoid a
 downloaded program altogether, build the app yourself ([Building](#building)).
@@ -68,9 +79,9 @@ helper installed elsewhere (Homebrew's `tailscale`, a container client) is not
 found by name; configure its absolute path.
 
 **Local Network privacy.** On macOS 15 and later LabLink needs your permission
-to reach devices on the local network. macOS asks twice, for `lablink-gui` (the
-app, and the ROS it starts) and for `lablinkd` (the service): choose Allow both
-times. The switches are in System Settings, Privacy & Security, Local Network. A
+to reach devices on the local network. macOS asks twice: for `lablinkd` (the service)
+during the setup, and for LabLink (the app, and the ROS it starts) when you
+first connect ROS. Choose Allow both times. The switches are in System Settings, Privacy & Security, Local Network. A
 build without a Developer ID is a new program to macOS after every update, so it
 asks again. Tailscale needs no permission. Running
 `lablinkd` from Terminal does not show this prompt, because Terminal and its

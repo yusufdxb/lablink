@@ -496,6 +496,10 @@ pub fn candidates(
         return vec![];
     }
     let firewall = causes.iter().any(|c| c.code == Code::FirewallHere);
+    // On macOS a relay is the way around a blocked direction.
+    if firewall && f.here.firewall.macos {
+        return vec![];
+    }
     // A rule is only ever for the address LabLink authenticated the robot
     // at, not for one that the robot merely claims to have.
     if firewall && f.robot_ip != Some(path.robot_address) {
@@ -915,6 +919,20 @@ mod tests {
         assert!(apply.contains(&format!("ufw {rule}")));
         assert!(undo.contains(&format!("ufw delete {rule}")));
         assert!(apply.contains("sudo -n") && !apply.contains("ufw disable"));
+        let mut mac = f.clone();
+        mac.here.firewall = crate::inspect::parse_firewall(&["macos=1".into()]);
+        assert!(
+            plan(&mac, &Containers::default()).is_empty(),
+            "no Linux rule on a Mac"
+        );
+        let causes = static_causes(&mac, None);
+        assert!(relay_possible(&causes, false));
+        let c = causes
+            .iter()
+            .find(|c| c.code == Code::FirewallHere)
+            .unwrap();
+        assert!(!c.hint.as_ref().unwrap().contains("sudo"), "{c:?}");
+        assert_eq!(crate::diagnose::remedy(c).unwrap().permission, None);
         f.robot_ip = Some("10.9.0.99".parse().unwrap());
         assert!(
             plan(&f, &Containers::default()).is_empty(),

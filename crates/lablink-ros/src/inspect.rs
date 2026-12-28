@@ -79,6 +79,8 @@ pub struct Firewall {
     pub services: BTreeMap<String, String>,
     /// `/etc/ufw/ufw.conf` ENABLED=.
     pub ufw_enabled: Option<bool>,
+    /// macOS: none of these exist, so LabLink cannot add a rule.
+    pub macos: bool,
 }
 
 impl Firewall {
@@ -557,6 +559,7 @@ pub fn parse_firewall(lines: &[String]) -> Firewall {
     let mut f = Firewall::default();
     for (k, v) in kv(lines) {
         match k.as_str() {
+            "macos" => f.macos = true,
             "ENABLED" => f.ufw_enabled = Some(v.eq_ignore_ascii_case("yes")),
             "ufw" | "firewalld" | "nftables" => {
                 f.services.insert(k, v);

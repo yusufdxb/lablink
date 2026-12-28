@@ -433,7 +433,7 @@ pub fn inspect(peer: Option<Ipv4Addr>) -> String {
     let max = sysctl_u64(c"kern.ipc.maxsockbuf").map_or(String::new(), |m| (m / 9 * 8).to_string());
     let _ = writeln!(
         s,
-        "@@ll:udp_buffer@@\nmax={max}\n@@ll:firewall@@\n@@ll:daemon@@"
+        "@@ll:udp_buffer@@\nmax={max}\n@@ll:firewall@@\nmacos=1\n@@ll:daemon@@"
     );
     for p in list.iter().filter(|p| {
         p.args
