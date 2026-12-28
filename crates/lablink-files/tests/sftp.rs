@@ -177,11 +177,21 @@ fn runtime() -> tokio::runtime::Runtime {
         .build()
         .unwrap()
 }
+/// Everything in a folder, hidden files too.
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
 fn hooks(action: ConflictAction) -> Hooks {
     Hooks {
         progress: Arc::new(Mutex::new(Progress::default())),
         items: Arc::new(Mutex::new(Vec::new())),
         verify: None,
+        records: None,
         checkpoint: None,
         conflict: Arc::new(move |_, _| {
             let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -566,25 +576,10 @@ fn cancellation_and_retry_preserve_destination_and_cleanup_staging() {
         ));
         assert_eq!(std::fs::read(dest.join("large.bin")).unwrap(), b"previous");
         assert!(!dest.join("large (copy 1).bin").exists());
-        let retained: Vec<_> = std::fs::read_dir(&dest)
-            .unwrap()
-            .filter_map(|e| {
-                let e = e.unwrap();
-                e.file_name()
-                    .to_str()
-                    .unwrap()
-                    .starts_with(".lablink-transfer-")
-                    .then_some(e.path())
-            })
-            .collect();
-        assert_eq!(retained.len(), 1);
         assert_eq!(
-            std::fs::metadata(&retained[0])
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
+            names(&dest),
+            ["large.bin"],
+            "a cancelled upload leaves nothing"
         );
         let out = worker::execute_job(
             &daemon.socket,
@@ -601,6 +596,7 @@ fn cancellation_and_retry_preserve_destination_and_cleanup_staging() {
                 .len(),
             2 * 1024 * 1024
         );
+        assert_eq!(names(&dest), ["large (copy 1).bin", "large.bin"]);
         let output = server.path("output");
         std::fs::create_dir(&output).unwrap();
         let mut h = hooks(ConflictAction::Skip);
@@ -884,7 +880,7 @@ fn transport_loss_mid_copy_never_publishes_partial_file() {
             std::fs::read(destination.join("large.bin")).unwrap(),
             b"previous"
         );
-        // Loss of transport may leave .lablink-transfer-*; never delete arbitrary files.
+        // The file left here has a record: see `an_upload_cut_off_is_cleaned_up_later`.
         assert!(std::fs::read_dir(&destination).unwrap().all(|e| {
             let name = e.unwrap().file_name();
             name == "large.bin" || name.to_str().unwrap().starts_with(".lablink-transfer-")
@@ -1224,7 +1220,7 @@ fn scheduled_io_faults_never_publish_partial_files() {
     });
 }
 #[test]
-fn server_write_and_fsync_refusals_never_publish_and_retain_staging() {
+fn server_write_and_fsync_refusals_never_publish_and_clean_up() {
     use lablink_files::Publication;
     for (policy, expected_bytes, expected_staging_size) in
         [("-P write", 0, 0), ("-P fsync", 96 * 1024, 96 * 1024)]
@@ -1281,11 +1277,11 @@ fn server_write_and_fsync_refusals_never_publish_and_retain_staging() {
             assert!(!destination.join("data").exists());
             let stages = connection.retained_stages();
             assert_eq!(stages.len(), 1);
-            connection.cleanup().await;
             let metadata = std::fs::metadata(&stages[0]).unwrap();
             assert_eq!(metadata.len(), expected_staging_size);
             assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
-            assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 1);
+            connection.cleanup().await;
+            assert!(names(&destination).is_empty());
         });
     }
 }
@@ -1640,6 +1636,7 @@ fn failed_publication_is_uncertain_and_never_removes_competing_file() {
         );
         conn.cleanup().await;
         assert_eq!(std::fs::read(out.join("data")).unwrap(), b"competing");
+        assert_eq!(names(&out), ["data"]);
     });
 }
 #[test]
@@ -2187,15 +2184,15 @@ fn files_connection_refuses_inherited_local_command() {
     )
     .unwrap();
     let binary = server.path("ssh_with_local_command_config");
-    std::fs::write(
+    lablink_core::program::write_executable(
         &binary,
         format!(
             "#!/bin/sh\nexec ssh -F {} \"$@\"\n",
             lablink_ssh::shell_quote(config.to_str().unwrap())
         ),
+        0o700,
     )
     .unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut target = server.target.clone();
     target.binary = binary.to_str().unwrap().to_owned();
     runtime().block_on(async {
@@ -2263,15 +2260,15 @@ fn inherited_known_hosts_command_cannot_bypass_a_wrong_pin() {
     )
     .unwrap();
     let binary = server.path("ssh_with_fixture_config");
-    std::fs::write(
+    lablink_core::program::write_executable(
         &binary,
         format!(
             "#!/bin/sh\nexec ssh -F {} \"$@\"\n",
             lablink_ssh::shell_quote(config.to_str().unwrap())
         ),
+        0o700,
     )
     .unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut target = server.target.clone();
     target.binary = binary.to_str().unwrap().to_owned();
     target.known_hosts_file = Some(wrong_hosts);
@@ -2453,7 +2450,8 @@ fn lost_open_reply_reports_candidate_without_claiming_ownership_or_deleting() {
     std::fs::write(&source, b"complete source").unwrap();
     std::fs::create_dir(&destination).unwrap();
     let wrapper = server.path("drop-handle-reply");
-    std::fs::write(
+
+    lablink_core::program::write_executable(
         &wrapper,
         r#"#!/usr/bin/python3
 import subprocess, sys
@@ -2473,9 +2471,9 @@ finally:
     child.wait()
 sys.exit(child.returncode)
 "#,
+        0o700,
     )
     .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_rejects_unknown_options(&wrapper);
     server.target.binary = wrapper.to_str().unwrap().into();
     runtime().block_on(async {
@@ -2492,8 +2490,9 @@ sys.exit(child.returncode)
         assert_eq!(std::fs::metadata(&records[0].path).unwrap().len(), 0);
         assert!(!destination.join("data").exists());
         conn.cleanup().await;
+        // The connection is gone, so it stays, and that is said.
         assert!(Path::new(&records[0].path).exists());
-        assert!(records[0].state.diagnostic().contains("unrelated"));
+        assert!(records[0].state.diagnostic().contains("may not exist"));
     });
     // Repeat through the worker to prove the uncertain path reaches GUI diagnostics.
     let daemon = Daemon::new(&server);
@@ -2510,7 +2509,7 @@ sys.exit(child.returncode)
         let items = h.items.lock().unwrap();
         assert!(items
             .iter()
-            .any(|i| i.result.contains("creation unconfirmed") && Path::new(&i.path).exists()));
+            .any(|i| i.result.contains("may not exist") && Path::new(&i.path).exists()));
     });
 }
 
@@ -2558,7 +2557,8 @@ fn staging_lifecycle_distinguishes_cancellation_and_publication_acknowledgement(
                 }
             );
             conn.cleanup().await;
-            assert!(Path::new(&records[0].path).exists());
+            assert!(conn.stage_diagnostics().is_empty());
+            assert_eq!(names(&destination).len(), usize::from(published));
             if published {
                 assert_eq!(
                     std::fs::read(destination.join("data")).unwrap(),
@@ -2603,13 +2603,13 @@ fn publication_refusal_has_uncertain_stage_diagnostic_and_preserves_competitor()
             std::fs::read(destination.join("data")).unwrap(),
             b"competitor"
         );
+        assert_eq!(names(&destination), ["data"]);
     });
 }
 
-/// REMOVE denial is a server capability test. LabLink does not attempt cleanup,
-/// so this is evidence of explicit retention, not successful remote deletion.
+/// A server that forbids deleting: the upload counts, and what stays is said.
 #[test]
-fn remote_remove_denied_retains_successful_alias_without_cleanup_requests() {
+fn a_server_that_forbids_deleting_keeps_the_upload_and_says_what_stays() {
     use lablink_files::transport::RemoteStageState;
     let Some(server) = Server::with_sftp_policy(Some("-P remove,rmdir")) else {
         return;
@@ -2631,7 +2631,7 @@ fn remote_remove_denied_retains_successful_alias_without_cleanup_requests() {
         conn.cleanup().await;
         assert_eq!(std::fs::read(&stages[0].path).unwrap(), b"published");
         assert_eq!(std::fs::read(destination.join("data")).unwrap(), b"published");
-        assert!(stages[0].state.diagnostic().contains("hardlink retained"));
+        assert!(stages[0].state.diagnostic().contains("could not be removed"));
     });
 }
 
@@ -2714,7 +2714,8 @@ fn lost_publication_reply_reports_uncertainty_with_complete_destination() {
     std::fs::write(&source, b"complete verified bytes").unwrap();
     std::fs::create_dir(&destination).unwrap();
     let wrapper = server.path("drop-publication-reply");
-    std::fs::write(&wrapper, r#"#!/usr/bin/python3
+
+    lablink_core::program::write_executable(&wrapper, r#"#!/usr/bin/python3
 import subprocess, sys, threading
 child = subprocess.Popen(['/usr/bin/ssh', *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 publication = set()
@@ -2743,8 +2744,7 @@ finally:
     child.kill()
     child.wait()
 sys.exit(child.returncode)
-"#).unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#, 0o700).unwrap();
     assert_rejects_unknown_options(&wrapper);
     server.target.binary = wrapper.to_str().unwrap().into();
     let daemon = Daemon::new(&server);
@@ -2769,5 +2769,208 @@ sys.exit(child.returncode)
             std::fs::read(destination.join("data")).unwrap(),
             b"complete verified bytes"
         );
+    });
+}
+
+/// The proof that counts: folders of files, checked for hidden names.
+#[test]
+fn finished_uploads_leave_only_the_files_themselves() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(server) = Server::new(true) else {
+        return;
+    };
+    let (source, out, records) = (
+        server.path("tree"),
+        server.path("out"),
+        server.path("records"),
+    );
+    std::fs::create_dir_all(source.join("inner")).unwrap();
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(source.join("empty"), b"").unwrap();
+    std::fs::write(source.join("inner/large"), vec![7u8; 300_000]).unwrap();
+    // The hidden second name of an older version: no record, never touched.
+    let old = format!(".lablink-transfer-{}", uuid::Uuid::new_v4());
+    std::fs::write(out.join(&old), b"of an older version").unwrap();
+    let daemon = Daemon::new(&server);
+    runtime().block_on(async {
+        let mut h = hooks(ConflictAction::Skip);
+        h.records = Some(records.clone());
+        let job = upload(&source, &out);
+        worker::execute_job(&daemon.socket, &job, &h, &CancellationToken::new())
+            .await
+            .unwrap();
+    });
+    assert_eq!(names(&out), [old.as_str(), "tree"]);
+    assert_eq!(names(&out.join("tree")), ["empty", "inner"]);
+    assert_eq!(names(&out.join("tree/inner")), ["large"]);
+    let large = std::fs::metadata(out.join("tree/inner/large")).unwrap();
+    assert_eq!((large.len(), large.nlink()), (300_000, 1));
+    assert!(names(&records).is_empty(), "{:?}", names(&records));
+}
+
+#[test]
+fn an_upload_cut_off_is_cleaned_up_later() {
+    use transfer::Boundary;
+    let Some(server) = Server::new(true) else {
+        return;
+    };
+    let source = server.path("data");
+    std::fs::write(&source, vec![9u8; 200_000]).unwrap();
+    // At each point: is the file there under its real name afterwards?
+    for (boundary, complete) in [
+        (Boundary::StageCreated, false),
+        (Boundary::ChunkWritten, false),
+        (Boundary::RemoteStageVerified, false),
+        (Boundary::Published, true),
+    ] {
+        let out = server.path(&format!("out-{boundary:?}"));
+        let records = server.path(&format!("records-{boundary:?}"));
+        std::fs::create_dir(&out).unwrap();
+        runtime().block_on(async {
+            let cancel = CancellationToken::new();
+            let conn = Connection::connect(&server.target, &cancel).await.unwrap();
+            let mut h = hooks(ConflictAction::Skip);
+            h.records = Some(records.clone());
+            h.checkpoint = Some(Arc::new(move |p| {
+                if p.boundary == boundary {
+                    return Err(Error::Refused("the app was closed here".into()));
+                }
+                Ok(())
+            }));
+            let job = upload(&source, &out);
+            assert!(transfer::run(&conn, &job, &h, &cancel).await.is_err());
+            assert_eq!(names(&out).len(), 1 + usize::from(complete));
+
+            // While the upload runs, another window leaves it alone.
+            let later = Connection::connect(&server.target, &cancel).await.unwrap();
+            later.remove_left_over(&records, "fixture").await;
+            assert_eq!(names(&out).len(), 1 + usize::from(complete));
+            conn.abort();
+            drop(conn);
+
+            // Another device's records are not this one's.
+            later.remove_left_over(&records, "another").await;
+            assert_eq!(names(&records).len(), 1);
+            if complete {
+                // Used under its real name since: both names show the same file.
+                let file = out.join("data");
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            // A program that another test starts in this moment has a copy of
+            // the record's lock until it runs; LabLink would look again when
+            // the folder is opened next.
+            for _ in 0..200 {
+                later.remove_left_over(&records, "fixture").await;
+                if names(&records).is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let left: &[&str] = if complete { &["data"] } else { &[] };
+            assert_eq!(names(&out), left, "{boundary:?}");
+            assert!(names(&records).is_empty());
+        });
+    }
+}
+
+#[test]
+fn a_record_never_deletes_what_somebody_else_put_there() {
+    use transfer::Boundary;
+    let Some(server) = Server::new(true) else {
+        return;
+    };
+    let (source, out, records) = (
+        server.path("data"),
+        server.path("out"),
+        server.path("records"),
+    );
+    std::fs::write(&source, b"small").unwrap();
+    std::fs::create_dir(&out).unwrap();
+    runtime().block_on(async {
+        let cancel = CancellationToken::new();
+        for change in ["larger", "mode", "link"] {
+            let conn = Connection::connect(&server.target, &cancel).await.unwrap();
+            let mut h = hooks(ConflictAction::Skip);
+            h.records = Some(records.clone());
+            h.checkpoint = Some(Arc::new(|p| {
+                if p.boundary == Boundary::Copied {
+                    return Err(Error::Refused("the app was closed here".into()));
+                }
+                Ok(())
+            }));
+            let job = upload(&source, &out);
+            assert!(transfer::run(&conn, &job, &h, &cancel).await.is_err());
+            let path = PathBuf::from(&conn.stage_diagnostics()[0].path);
+            drop(conn);
+            match change {
+                "larger" => std::fs::write(&path, b"somebody else's work").unwrap(),
+                "mode" => {
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap()
+                }
+                _ => {
+                    std::fs::remove_file(&path).unwrap();
+                    symlink(&source, &path).unwrap();
+                }
+            }
+            let later = Connection::connect(&server.target, &cancel).await.unwrap();
+            for _ in 0..200 {
+                later.remove_left_over(&records, "fixture").await;
+                if names(&records)[0].ends_with(".kept") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            later.remove_left_over(&records, "fixture").await;
+            assert!(path.symlink_metadata().is_ok(), "{change}: deleted");
+            // The record is kept to be read, and not acted on again.
+            let kept = names(&records);
+            assert!(kept.len() == 1 && kept[0].ends_with(".kept"), "{kept:?}");
+            std::fs::remove_dir_all(&records).unwrap();
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), b"small");
+    });
+}
+
+/// A power cut on the device after the upload took its real name away: the
+/// file that is left is the only copy of an upload reported as complete.
+#[test]
+fn the_only_copy_of_a_finished_upload_is_never_removed() {
+    use transfer::Boundary;
+    let Some(server) = Server::new(true) else {
+        return;
+    };
+    let (source, out, records) = (
+        server.path("data"),
+        server.path("out"),
+        server.path("records"),
+    );
+    std::fs::write(&source, b"the only copy").unwrap();
+    std::fs::create_dir(&out).unwrap();
+    runtime().block_on(async {
+        let cancel = CancellationToken::new();
+        let conn = Connection::connect(&server.target, &cancel).await.unwrap();
+        let mut h = hooks(ConflictAction::Skip);
+        h.records = Some(records.clone());
+        h.checkpoint = Some(Arc::new(|p| {
+            if p.boundary == Boundary::Published {
+                return Err(Error::Refused("the connection ended here".into()));
+            }
+            Ok(())
+        }));
+        let job = upload(&source, &out);
+        assert!(transfer::run(&conn, &job, &h, &cancel).await.is_err());
+        let left = PathBuf::from(&conn.stage_diagnostics()[0].path);
+        drop(conn);
+        std::fs::remove_file(out.join("data")).unwrap();
+        let later = Connection::connect(&server.target, &cancel).await.unwrap();
+        for _ in 0..200 {
+            later.remove_left_over(&records, "fixture").await;
+            if names(&records)[0].ends_with(".kept") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(std::fs::read(&left).unwrap(), b"the only copy");
+        assert!(names(&records)[0].ends_with(".kept"));
     });
 }

@@ -182,9 +182,11 @@ pub fn cmd_update(state_dir: &Path, check: bool, migrate: bool, installer: Optio
     }
     // `--check` only reads the release's version, so it works everywhere.
     if !cfg!(target_os = "linux") && !check {
-        return Err(fail(
-            "`lablink update` supports Linux (Ubuntu) only; see docs/INSTALL.md.",
-        ));
+        return Err(fail(if cfg!(target_os = "macos") {
+            "the download-and-install form of `lablink update` supports Linux (Ubuntu) only; on macOS, download the disk image and run `lablink update --app PATH` (docs/MACOS.md)."
+        } else {
+            "`lablink update` supports Linux (Ubuntu) only; see docs/INSTALL.md."
+        }));
     }
     let script = match &installer {
         Some(p) => std::fs::read(p).map_err(|e| fail(format!("{}: {e}", p.display())))?,
@@ -209,7 +211,11 @@ pub fn cmd_update(state_dir: &Path, check: bool, migrate: bool, installer: Optio
             let how = if cfg!(target_os = "linux") {
                 "Run `lablink update` to install it."
             } else {
-                "See docs/PORTABILITY.md to build and install it."
+                if cfg!(target_os = "macos") {
+                    "Get the disk image and run `lablink update --app PATH` (docs/MACOS.md)."
+                } else {
+                    "See docs/PORTABILITY.md to build and install it."
+                }
             };
             println!("LabLink {latest} is available (this is {current}). {how}");
             return Ok(UPDATE_AVAILABLE);
@@ -230,6 +236,47 @@ pub fn cmd_update(state_dir: &Path, check: bool, migrate: bool, installer: Optio
     println!("Updating LabLink {current} -> {latest} with the official installer...");
     let args: &[&str] = if migrate { &["--migrate"] } else { &[] };
     run_installer(&script, args)
+}
+
+/// `lablink update --app PATH` and `--rollback` (macOS): replace the app
+/// this `lablink` runs from. A hold refuses both.
+#[cfg(target_os = "macos")]
+pub fn cmd_app(state_dir: &Path, source: Option<&Path>, sha256: Option<&str>) -> R {
+    use lablink_setup::{launchd, macos_app};
+    if let Some(h) = crate::guard::read_hold(state_dir) {
+        return Err(Fail::new(
+            exit::REFUSED,
+            "update_held",
+            format!(
+                "{}. Nothing was changed. Run `lablink update --unhold` to allow updates.",
+                describe_hold(&h)
+            ),
+        ));
+    }
+    let app = crate::setup_cmds::installed_app().map_err(fail)?;
+    let home = lablink_core::paths::home();
+    let restart = |new: &macos_app::AppInfo| launchd::restart_onto(&app, &new.commit);
+    let updater = macos_app::Updater {
+        app: app.clone(),
+        keep: macos_app::keep_dir(&home, launchd::current().ok().as_ref()),
+        trust: vec![
+            lablink_core::paths::default_config_path(),
+            home.join(".config/lablink"),
+            state_dir.join("known_hosts"),
+            state_dir.join("remote"),
+            home.join(".ssh"),
+        ],
+        restart: &restart,
+    };
+    let log = match source {
+        Some(p) => updater.install(p, sha256),
+        None => updater.rollback(),
+    }
+    .map_err(fail)?;
+    for line in log {
+        println!("{line}");
+    }
+    Ok(exit::OK)
 }
 
 #[cfg(test)]

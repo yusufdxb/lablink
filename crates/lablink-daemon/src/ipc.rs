@@ -187,7 +187,9 @@ async fn handle(state: Arc<State>, stream: UnixStream) {
                 )),
             }
         };
-        let mut out = serde_json::to_vec(&resp).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
+        let out = serde_json::to_string(&resp).unwrap_or_else(|_| "{\"ok\":false}".into());
+        // Clients only ever see the real addresses of tailnet machines.
+        let mut out = lablink_core::tailnet::reveal(&out).into_bytes();
         out.push(b'\n');
         if wr.write_all(&out).await.is_err() {
             return;
@@ -223,6 +225,11 @@ async fn dispatch(state: &Arc<State>, req: Request) -> Result<serde_json::Value,
         })),
         Request::Status { device, site, all } => {
             let reg = state.reg();
+            let tailnets = if device.is_none() && site.is_none() {
+                reg.tailnet_statuses(now)
+            } else {
+                Vec::new()
+            };
             let devices = match device {
                 Some(d) => {
                     let id = reg.resolve_ref(&d)?;
@@ -240,6 +247,7 @@ async fn dispatch(state: &Arc<State>, req: Request) -> Result<serde_json::Value,
                 devices,
                 site_mode: reg.mode.clone(),
                 sites: reg.site_statuses(now),
+                tailnets,
             })
         }
         Request::Devices { site, all } => {
@@ -431,6 +439,11 @@ async fn dispatch(state: &Arc<State>, req: Request) -> Result<serde_json::Value,
                 .spawn(async move { crate::monitor::run(st, n).await });
             state.request_persist();
             to_value(&s)
+        }
+        Request::RosRefresh => {
+            state.ros_wake.notify_one();
+            state.relay_wake.notify_one();
+            Ok(serde_json::Value::Null)
         }
         Request::Metrics => {
             let p = crate::metrics::proc_stats();

@@ -55,7 +55,7 @@ pub fn trusted_executable(p: &Path) -> io::Result<PathBuf> {
             "program path must be absolute",
         ));
     }
-    let m = crate::paths::trusted_metadata(p)
+    let m = crate::paths::trusted_program(p)
         .map_err(|why| io::Error::new(io::ErrorKind::PermissionDenied, why))?;
     if !m.is_file() || m.permissions().mode() & 0o111 == 0 {
         return Err(io::Error::new(
@@ -100,15 +100,76 @@ pub fn command(name: &str) -> io::Result<Command> {
     Ok(c)
 }
 
+/// Create an executable file that can be run at once.
+///
+/// While a program has a file open for writing, every child that another of
+/// its threads starts inherits the open file for a moment, and Linux refuses
+/// to run it then ("Text file busy"). So a process of its own writes it, and
+/// this one never has it open. An existing file is not replaced.
+pub fn write_executable(path: &Path, text: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+    use std::io::Write;
+    let mut writer = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("umask 077; set -C; cat >\"$1\" && chmod \"$2\" \"$1\"")
+        .args(["sh".as_ref(), path.as_os_str()])
+        .arg(format!("{mode:o}"))
+        .env("PATH", search_path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let sent = writer.stdin.take().unwrap().write_all(text.as_ref());
+    let done = writer.wait_with_output()?;
+    if !done.status.success() {
+        return Err(io::Error::other(format!(
+            "cannot create {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&done.stderr).trim()
+        )));
+    }
+    sent
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn fake(dir: &Path, name: &str) -> PathBuf {
         let p = dir.join(name);
-        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        crate::program::write_executable(&p, "#!/bin/sh\nexit 0\n", 0o755).unwrap();
         p
+    }
+
+    /// Fails within a few rounds if this process ever has the file open for
+    /// writing while the other threads start programs.
+    #[test]
+    fn a_new_program_runs_at_once_while_others_are_started() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (d, stop) = (tempfile::tempdir().unwrap(), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        Command::new("/usr/bin/true").status().unwrap();
+                    }
+                });
+            }
+            let results: Vec<_> = (0..200)
+                .map(|n| {
+                    let p = d.path().join(n.to_string());
+                    write_executable(&p, "#!/bin/sh\nexit 7\n", 0o700)
+                        .and_then(|()| Command::new(&p).status())
+                })
+                .collect();
+            stop.store(true, Ordering::Relaxed);
+            for r in results {
+                assert_eq!(r.unwrap().code(), Some(7));
+            }
+        });
+        let p = d.path().join("0");
+        assert_eq!(p.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(write_executable(&p, "other", 0o755).is_err(), "replaced");
     }
 
     /// An `ssh` in the current directory is never run, whatever relative

@@ -1,0 +1,28 @@
+#!/bin/bash
+# See camp.py: this client container is "the host" to LabLink.
+real=/shim-real/docker
+[ "$1" = run ] || exec $real "$@"
+shift; a=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --network) a+=(--network "container:$SHIM_SELF"); shift 2 ;;
+    --ipc) a+=(--ipc "container:$SHIM_SELF"); shift 2 ;;
+    # The engine runs outside this container: it sees a file of this one only
+    # in a directory both share. Never let it take the real computer's file of
+    # that name, or make one.
+    -v) v=$2; f=${v%%:*}
+        if [ -n "$SHIM_COPY" ] && [ -f "$f" ]; then
+          mkdir -p "$SHIM_COPY"; g=$SHIM_COPY/$(sha256sum < "$f" | cut -c1-16)-$(basename "$f")
+          [ -e "$g" ] || { cp "$f" "$g.$$" && chmod --reference="$f" "$g.$$" && mv "$g.$$" "$g"; }; v=$g:${v#*:}
+        fi
+        a+=(-v "$v"); shift 2 ;;
+    --mount) m=$2; f=${m#*source=}; f=${f%%,*}
+        if [ -n "$SHIM_COPY" ] && [ -f "$f" ]; then
+          mkdir -p "$SHIM_COPY"; g=$SHIM_COPY/$(sha256sum < "$f" | cut -c1-16)-$(basename "$f")
+          [ -e "$g" ] || { cp "$f" "$g.$$" && chmod --reference="$f" "$g.$$" && mv "$g.$$" "$g"; }; m=${m/source=$f/source=$g}
+        fi
+        a+=(--mount "$m"); shift 2 ;;
+    *) a+=("$1"); shift ;;
+  esac
+done
+exec $real run --cgroup-parent "$SHIM_SLICE" --label "llcamp.client=$SHIM_SELF" "${a[@]}"

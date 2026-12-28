@@ -130,6 +130,16 @@ pub async fn run_discovery(
         ),
     }
 
+    if lablink_discovery::local_network_denied() {
+        stage(
+            &mut stages,
+            "local_network",
+            "error",
+            lablink_discovery::LOCAL_NETWORK_DENIED.into(),
+            Instant::now(),
+        );
+    }
+
     // One-time scans are validated before anything else runs.
     let one_time = match scan_cidr {
         Some(c) => match check_one_time(state, c) {

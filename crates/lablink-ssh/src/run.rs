@@ -24,6 +24,42 @@ pub enum OutputMode {
     CaptureWithStdin,
 }
 
+/// The server closed the connection before the login: nothing ran there. A
+/// server does that when too many people connect at once (`MaxStartups`), so
+/// it is worth another try. `stderr` is that of an ssh that ended with 255;
+/// with `LogLevel=VERBOSE` it says when the login succeeded, and then the
+/// answer is no, whatever else it holds.
+pub fn dropped_before_login(stderr: &str) -> bool {
+    let refused = |l: &str| {
+        [
+            "denied",
+            "Host key",
+            "host key",
+            "Too many auth",
+            "Authenticated to ",
+        ]
+        .iter()
+        .any(|x| l.contains(x))
+    };
+    let dropped = |l: &str| {
+        let l = l.trim();
+        l.starts_with("kex_exchange_identification:")
+            || ((l.starts_with("Connection closed by ") || l.starts_with("Connection reset by "))
+                && l.contains(" port "))
+    };
+    stderr.lines().any(dropped) && !stderr.lines().any(refused)
+}
+
+/// How long to wait before try `n` (from 1), different for everybody who was
+/// turned away at the same moment.
+pub fn next_try(n: u32) -> std::time::Duration {
+    use std::hash::{BuildHasher, Hasher};
+    let r = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    std::time::Duration::from_millis(u64::from(n) * 300 + r % (u64::from(n) * 700))
+}
+
 /// Result of a finished (or killed) child process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecOutput {
@@ -465,6 +501,27 @@ mod tests {
             true,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_connection_that_never_logged_in_counts_as_dropped() {
+        for yes in [
+            "Connection closed by 10.0.0.1 port 22\r\n",
+            "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 10.0.0.1 port 22",
+        ] {
+            assert!(dropped_before_login(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "Connection to 10.0.0.1 closed by remote host.",
+            "Authenticated to 10.0.0.1 ([10.0.0.1]:22) using \"publickey\".\nConnection reset by 10.0.0.1 port 22",
+            "lab@10.0.0.1: Permission denied (publickey).",
+            "Host key verification failed.\nConnection closed by 10.0.0.1 port 22",
+            "ssh: connect to host 10.0.0.1 port 22: Connection refused",
+        ] {
+            assert!(!dropped_before_login(no), "{no}");
+        }
+        assert!((1..9).all(|_| (300..1000).contains(&next_try(1).as_millis())));
     }
 
     #[test]

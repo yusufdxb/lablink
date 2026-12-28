@@ -31,6 +31,15 @@ pub struct State {
     pub prober: Arc<dyn Prober>,
     wakers: Mutex<HashMap<String, Arc<Notify>>>,
     pub persist: Notify,
+    /// This computer's networks changed: look at the ROS connections.
+    pub ros_wake: Notify,
+    /// The set of wanted ROS relays may have changed.
+    pub relay_wake: Notify,
+    /// Ask every `tailscaled` for its state now (`notify_waiters`).
+    pub tailnet_wake: Notify,
+    /// When this computer last woke from sleep, for a short time after it:
+    /// what changed meanwhile was not reported.
+    pub woke: Mutex<Option<Instant>>,
     pub discover_tx: mpsc::Sender<DiscoverCmd>,
     pub metrics: Metrics,
     pub cancel: CancellationToken,
@@ -60,6 +69,10 @@ impl State {
             prober,
             wakers: Mutex::new(HashMap::new()),
             persist: Notify::new(),
+            ros_wake: Notify::new(),
+            relay_wake: Notify::new(),
+            tailnet_wake: Notify::new(),
+            woke: Mutex::new(None),
             discover_tx,
             metrics: Metrics::default(),
             cancel,

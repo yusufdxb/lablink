@@ -39,6 +39,71 @@ Kinds:
 | lablink-doctor | unit | check planning, script generation and parsing, verdict and exit codes (AWAY devices ignored), network-only devices, profile check selection, site scope |
 | lablink-setup | unit + localhost | interface classification with the daemon scan rule, config writes (0700 directory, 0600 exclusive temp file, validate, backup, atomic), init with a site and merging a site into an existing config, export/import hardening, support-bundle redaction (adversarial: IPv4/IPv6, MACs, fingerprints, `.local` names, home paths, tokens, names inside dotted host-key aliases), the bundle never clobbers files, the packaged unit equals the generated one, service actions refused when the systemd user manager belongs to another configuration |
 
+## ROS Connect
+
+Six layers; only the first runs in CI:
+
+- `cargo test -p lablink-ros`: diagnosis, planning and the repair engine
+  against a simulated pair of machines, including permissions, rollback, an
+  interrupted repair, an undo that fails, and what the daemon may not do.
+- `tests/ros-harness/run.py --build`: 27 scenarios, each a workstation and a
+  robot container with real ROS 2, `lablinkd`, OpenSSH with a pinned key and,
+  where needed, iptables or ufw. Every scenario checks the diagnosis, the
+  resulting state, that `ros2 topic echo/pub` works both ways where a
+  connection is claimed, that the robot's node kept its process id and that
+  no probe is left. `--list` names them; `--json FILE` keeps the results.
+- `tests/ros-harness/isolated.py --bin target/debug`: this computer connects
+  to a robot of a distribution it does not have, through a container LabLink
+  builds; packages, `/opt/ros` and shell files are compared before and after.
+
+- `tests/ros-harness/reconnect.py BIN_DIR`: this computer's own ROS with user
+  packages and a virtual environment that break Humble's `ros2 security`,
+  against a simulated robot. After every connect, disconnect and change of the
+  transport the very first `ros2 topic list -t` must show exactly the robot's
+  topics and types; an empty list fails.
+- `tests/ros-harness/relay_protocol.py`: the relay program against a hostile
+  or broken other end (floods, oversized and repeated offers, forbidden
+  names, silence) and next to another robot's relay.
+- `tests/ros-harness/accounting.py`: does the relay know exactly what DDS lost
+  before it could read it? Real publishers on each ROS version and DDS, a
+  relay that stands still, publishers that end or restart meanwhile.
+- `tests/ros-harness/realconnect.py`: direct connects to one real machine, one
+  after another, with a trace of every datagram on both ends.
+- `tests/ros-campaign/account.py`: follows every message and command through
+  the complete program, under CPU load, stalls, cuts and broken sessions.
+  `test_recorded.py` tests the checker itself.
+- `tests/ros-harness/realhw.py`: this computer and one real machine that only
+  SSH reaches (a userspace tailnet): diagnosis, repeated connects, faults on
+  the robot's side, interrupted connectivity, expiry, resource use. It runs
+  one test node in a directory you name, never uses `sudo` there and
+  interrupts only its own forwarder.
+
+- `tests/ros-campaign/`: up to 64 complete LabLink clients of mixed
+  distributions against a robot that replays recorded GO2 sensor data; weak
+  links, roaming, several robots, scaling. See its README. It needs a
+  recording of your own.
+
+They need Docker and about 5 GB, use their own container networks
+(10.213.0.0/16, 10.214.0.0/16) and never touch the installed LabLink. They
+are simulation: no radio, no robot, no ARM64.
+
+## Transport modes
+
+Thresholds first: `tests/ros-transport/THRESHOLDS.md`. BIN is a directory with
+`lablink` and `lablinkd`; the images are those of `tests/ros-harness`.
+
+```bash
+tests/ros-transport/run.py --bin BIN --old OLDER_BIN      # 28 faults and changes, about 6 minutes
+tests/ros-transport/never_relay.py --bin BIN               # `dds` and `direct` never lead to a relay, 9 cases, 7 minutes
+tests/ros-transport/perf.py --bin BIN --rmw cyclone --out latency.json    # 12 minutes, quiet computer
+tests/ros-transport/perf.py --bin BIN --part recovery --out recovery.json
+tests/ros-transport/perf.py --bin BIN --part idle --out idle.json
+tests/ros-harness/realmodes.py BIN OUT.json ...           # one real machine; read realdds.py first
+```
+
+`run.py` watches for relay processes on both machines all the time, so a relay
+that should not exist is seen even if it lives for a moment.
+
 ## Security regression tests
 
 Every confirmed security issue has a deterministic test that failed before
@@ -100,7 +165,8 @@ history kept), and recovery after a failed start. No systemd is involved.
 a site, two trusted robots and an open SSH session, then installs the `.deb`
 in `dist/` over the running old daemon and checks that state is untouched,
 the old daemon is refused by security-sensitive commands, and everything
-recovers after a restart. CI runs it from two baselines: 0.3.0 (built from
+recovers after a restart. From 0.4.4 on it then goes back to the old `.deb` and
+checks that devices, pins and configuration are still there. CI runs it from two baselines: 0.3.0 (built from
 its pinned commit) and the published 0.4.3 `.deb`, fetched and verified by
 `scripts/fetch-release-deb.sh` (the release's `SHA256SUMS` must match a hash
 pinned in `ci.yml`, and the `.deb` must match `SHA256SUMS`). When a new

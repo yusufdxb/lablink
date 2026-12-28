@@ -25,12 +25,62 @@ pub struct Config {
     /// its own networks and devices.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<SiteConfig>,
+    /// Tailscale networks whose machines are tracked automatically.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tailnets: Vec<TailnetConfig>,
     /// Client preferences (GUI). The daemon ignores this section.
     #[serde(skip_serializing_if = "Preferences::is_default")]
     pub preferences: Preferences,
     /// Retained legacy Wake-on-LAN settings. This build does not send wake packets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub wake: BTreeMap<String, LegacyWakeConfig>,
+}
+
+/// One Tailscale network. Its machines become devices `<id>/<name>` on their
+/// own; no inventory is kept in this file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TailnetConfig {
+    /// Short stable id used in `id/device` references; distinct from every
+    /// site id.
+    pub id: String,
+    /// Display name ("LAB2").
+    pub name: String,
+    /// Control socket of the `tailscaled` connected to this tailnet. Unset:
+    /// the system's own `tailscaled`, whose addresses are also reachable
+    /// directly, so its machines that are already configured devices are
+    /// not tracked a second time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<String>,
+    /// The `tailscale` command. The default is looked up on `PATH` and, on
+    /// macOS, in the Tailscale app.
+    #[serde(
+        default = "default_tailscale",
+        skip_serializing_if = "is_default_tailscale"
+    )]
+    pub binary: String,
+    /// Login names tried on this tailnet's machines, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usernames: Vec<String>,
+}
+
+impl TailnetConfig {
+    /// `binary` was left at its default.
+    pub fn is_default_binary(&self) -> bool {
+        is_default_tailscale(&self.binary)
+    }
+}
+
+/// See [`Config::followed_tailnets`]. Not a valid id in a configuration, so
+/// it is never confused with a site or tailnet of the user's.
+pub const OWN_TAILNET_ID: &str = "@tailscale";
+
+fn default_tailscale() -> String {
+    "tailscale".into()
+}
+
+fn is_default_tailscale(s: &String) -> bool {
+    *s == default_tailscale()
 }
 
 /// Compatibility data only, never an authority for discovery or SSH trust.
@@ -63,6 +113,8 @@ struct RawConfig {
     ssh: SshConfig,
     #[serde(default)]
     sites: Vec<SiteConfig>,
+    #[serde(default)]
+    tailnets: Vec<TailnetConfig>,
     #[serde(default)]
     networks: Vec<NetworkConfig>,
     #[serde(default)]
@@ -98,6 +150,7 @@ impl TryFrom<RawConfig> for Config {
             daemon: r.daemon,
             ssh: r.ssh,
             sites,
+            tailnets: r.tailnets,
             preferences: r.preferences,
             wake: r.wake,
         })
@@ -358,6 +411,10 @@ pub struct DeviceConfig {
     /// ControlMaster, ...) should apply. Defaults to the logical name.
     #[serde(default)]
     pub ssh_host: Option<String>,
+    /// Private key to log in with (absolute path), for a key ssh does not
+    /// offer by itself. Only this key is then offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
     /// Periodically verify that SSH login works (BatchMode, keys/agent only).
     #[serde(default = "yes")]
     pub auth_check: bool,
@@ -387,6 +444,33 @@ pub struct DeviceConfig {
     /// instead of RED. Status colors are unchanged.
     #[serde(default, skip_serializing_if = "Availability::is_always")]
     pub availability: Availability,
+    /// Where this device is in a tailnet, for when it is not on a local
+    /// network (docs/TAILNETS.md). Needs `host_key_fingerprints`: the same
+    /// pinned key is verified on every path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteConfig>,
+}
+
+/// How to reach a device from other networks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteConfig {
+    #[serde(default)]
+    pub tailscale: Option<TailscaleRemote>,
+}
+
+/// A device's place in a tailnet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TailscaleRemote {
+    /// MagicDNS name (`box.tail1234.ts.net`) or Tailscale IP.
+    pub address: String,
+    /// The tailnet's MagicDNS suffix (`tail1234.ts.net`): used only while
+    /// this computer is in that tailnet.
+    pub tailnet: String,
+    /// Tailscale's stable node ID. When set, the address must belong to it.
+    #[serde(default)]
+    pub node_id: Option<String>,
 }
 
 /// How a device is expected to be kept: see [`DeviceConfig::availability`].
@@ -829,6 +913,44 @@ impl Config {
             validate_site(self, site, &at, &mut errs);
         }
 
+        let mut scopes = BTreeSet::new();
+        for t in &self.tailnets {
+            let at = format!("tailnets ({})", t.id);
+            if !valid_site_id(&t.id) {
+                errs.push(format!(
+                    "{at}: id must match [a-z0-9][a-z0-9-]* (1-32 characters, lower case)"
+                ));
+            }
+            if site_ids.contains(&t.id) || !scopes.insert(crate::tailnet::scope(&t.id)) {
+                errs.push(format!("{at}: id is already used by a site or tailnet"));
+            }
+            if !valid_display_name(&t.name) {
+                errs.push(format!("{at}: name must be 1-64 printable characters"));
+            }
+            // Both end up in an ssh ProxyCommand, which a shell runs.
+            if !valid_program(&t.binary) {
+                errs.push(format!(
+                    "{at}: binary '{}' must be a program name or absolute path of [A-Za-z0-9_.+/-]",
+                    t.binary
+                ));
+            }
+            if let Some(s) = &t.socket {
+                if !s.starts_with('/') || !valid_program(s) {
+                    errs.push(format!(
+                        "{at}: socket '{s}' must be an absolute path of [A-Za-z0-9_.+/-]"
+                    ));
+                }
+            }
+            for u in &t.usernames {
+                if !valid_username(u) {
+                    errs.push(format!("{at}: invalid username '{u}'"));
+                }
+            }
+        }
+        if self.tailnets.iter().filter(|t| t.socket.is_none()).count() > 1 {
+            errs.push("tailnets: only one entry may use the system tailscaled; give the others a `socket`".into());
+        }
+
         if let Some(t) = &self.preferences.terminal {
             if !valid_program(t) {
                 errs.push(format!(
@@ -982,6 +1104,50 @@ impl Config {
         self.sites.iter().find(|s| s.id.eq_ignore_ascii_case(id))
     }
 
+    /// Follow the system's own tailnet, if none is configured for it yet.
+    pub fn use_tailscale(&mut self) {
+        if self.tailnets.iter().any(|t| t.socket.is_none()) {
+            return;
+        }
+        let taken = |c: &Self, id: &str| c.site(id).is_some() || c.tailnet(id).is_some();
+        let mut id = "tailscale".to_string();
+        let mut n = 2;
+        while taken(self, &id) {
+            id = format!("tailscale-{n}");
+            n += 1;
+        }
+        self.tailnets.push(TailnetConfig {
+            id,
+            name: "Tailscale".into(),
+            socket: None,
+            binary: default_tailscale(),
+            usernames: vec![],
+        });
+    }
+
+    /// Tailnet by id (case-insensitive).
+    pub fn tailnet(&self, id: &str) -> Option<&TailnetConfig> {
+        self.tailnets.iter().find(|t| t.id.eq_ignore_ascii_case(id))
+    }
+
+    /// The tailnets the daemon connects through: the configured ones and,
+    /// when a device has `remote.tailscale` and no entry stands for this
+    /// computer's own Tailscale, that one under [`OWN_TAILNET_ID`]. Its
+    /// machines are not tracked: only the devices the user configured are.
+    pub fn followed_tailnets(&self) -> Vec<TailnetConfig> {
+        let mut v = self.tailnets.clone();
+        if v.iter().all(|t| t.socket.is_some()) && self.devices().any(|(_, d)| d.remote.is_some()) {
+            v.push(TailnetConfig {
+                id: OWN_TAILNET_ID.into(),
+                name: "Tailscale".into(),
+                socket: None,
+                binary: default_tailscale(),
+                usernames: vec![],
+            });
+        }
+        v
+    }
+
     /// Mutable site by id (case-insensitive).
     pub fn site_mut(&mut self, id: &str) -> Option<&mut SiteConfig> {
         self.sites
@@ -1115,6 +1281,7 @@ fn validate_site(cfg: &Config, site: &SiteConfig, at_site: &str, errs: &mut Vec<
     let mut ips: BTreeMap<IpAddr, String> = BTreeMap::new();
     let mut macs: BTreeMap<String, String> = BTreeMap::new();
     let mut fps: BTreeMap<String, String> = BTreeMap::new();
+    let mut remotes: BTreeMap<String, String> = BTreeMap::new();
     for (i, dev) in site.devices.iter().enumerate() {
         let at = format!("{at_site}.devices[{i}] ({})", dev.name);
         if !valid_name(&dev.name) {
@@ -1209,6 +1376,20 @@ fn validate_site(cfg: &Config, site: &SiteConfig, at_site: &str, errs: &mut Vec<
                 ));
             }
         }
+        if let Some(f) = &dev.identity_file {
+            // OpenSSH would expand or unquote these characters.
+            if !f.starts_with('/')
+                || f.len() > 4096
+                || f.chars().any(|c| c.is_control() || "\"\\%$".contains(c))
+            {
+                errs.push(format!(
+                    "{at}: identity_file must be an absolute path without '\"', '\\', '%', '$' or control characters"
+                ));
+            }
+        }
+        if let Some(remote) = &dev.remote {
+            validate_remote(dev, remote, &at, &mut remotes, errs);
+        }
         for u in &dev.usernames {
             if !valid_username(u) {
                 errs.push(format!(
@@ -1302,6 +1483,87 @@ fn validate_site(cfg: &Config, site: &SiteConfig, at_site: &str, errs: &mut Vec<
     }
 }
 
+/// `remote:` must not weaken the identity model: pinned keys, a direct SSH
+/// server and one named tailnet are required.
+fn validate_remote(
+    dev: &DeviceConfig,
+    remote: &RemoteConfig,
+    at: &str,
+    claimed: &mut BTreeMap<String, String>,
+    errs: &mut Vec<String>,
+) {
+    let Some(t) = &remote.tailscale else {
+        errs.push(format!("{at}: remote needs a `tailscale:` section"));
+        return;
+    };
+    let node_id = t.node_id.as_deref();
+    if [Some(t.address.as_str()), Some(&t.tailnet), node_id]
+        .into_iter()
+        .flatten()
+        .any(|v| v.trim().to_ascii_lowercase().starts_with("tskey"))
+    {
+        errs.push(format!(
+            "{at}: remote.tailscale contains a Tailscale key; LabLink never stores credentials, remove it"
+        ));
+        return;
+    }
+    if !dev.ssh {
+        errs.push(format!("{at}: remote access requires ssh: true"));
+    }
+    if dev.via.is_some() {
+        errs.push(format!(
+            "{at}: remote and via cannot be combined; set remote on the gateway"
+        ));
+    }
+    if dev.host_key_fingerprints.is_empty() {
+        errs.push(format!(
+            "{at}: remote access requires host_key_fingerprints: the same pinned host key is verified on every path"
+        ));
+    }
+    let suffix = normalize_dns(&t.tailnet);
+    let suffix_ok = valid_hostname(&t.tailnet) && suffix.contains('.');
+    if !suffix_ok {
+        errs.push(format!(
+            "{at}: remote.tailscale.tailnet must be the tailnet's MagicDNS suffix (tail1234.ts.net)"
+        ));
+    }
+    let address_ok = match t.address.parse::<IpAddr>() {
+        Ok(ip) => !ip.is_unspecified() && !ip.is_multicast() && !ip.is_loopback(),
+        Err(_) => {
+            valid_hostname(&t.address)
+                && (!suffix_ok
+                    || normalize_dns(&t.address)
+                        .strip_suffix(&suffix)
+                        .is_some_and(|h| h.len() > 1 && h.ends_with('.')))
+        }
+    };
+    if !address_ok {
+        errs.push(format!(
+            "{at}: remote.tailscale.address must be a Tailscale IP or a name inside the tailnet"
+        ));
+    }
+    if node_id.is_some_and(|n| {
+        n.is_empty() || n.len() > 64 || !n.chars().all(|c| c.is_ascii_alphanumeric())
+    }) {
+        errs.push(format!(
+            "{at}: remote.tailscale.node_id must be 1-64 letters and digits"
+        ));
+    }
+    let keys = [Some(normalize_dns(&t.address)), t.node_id.clone()];
+    for k in keys.into_iter().flatten() {
+        if let Some(prev) = claimed.insert(k.clone(), dev.name.clone()) {
+            errs.push(format!(
+                "{at}: remote.tailscale: {k} is already used by device '{prev}'"
+            ));
+        }
+    }
+}
+
+/// A DNS name in lower case, without a trailing dot.
+pub(crate) fn normalize_dns(s: &str) -> String {
+    s.trim_end_matches('.').to_ascii_lowercase()
+}
+
 /// True when `text` uses the single-site layout (top-level `networks`,
 /// `devices` or `checks`), which LabLink reads as site `default`.
 pub fn uses_legacy_layout(text: &str) -> bool {
@@ -1346,6 +1608,7 @@ impl DeviceConfig {
             ssh: true,
             ssh_port: 22,
             ssh_host: None,
+            identity_file: None,
             auth_check: true,
             monitor: true,
             notes: None,
@@ -1354,6 +1617,7 @@ impl DeviceConfig {
             profile: None,
             capabilities: vec![],
             availability: Availability::Always,
+            remote: None,
         }
     }
 
@@ -1700,6 +1964,93 @@ devices:
             "ssh:\n  options:\n    ServerAliveInterval: '10'\n    identitiesonly: 'yes'\n    IdentityFile: '~/.ssh/id_lab'\n    HostKeyAlgorithms: '+ssh-rsa'\n"
         )
         .is_empty());
+    }
+
+    fn remote_device(extra: &str) -> String {
+        format!("sites:\n- id: home\n  name: Home\n  devices:\n  - name: box\n{extra}")
+    }
+    const PIN: &str =
+        "    host_key_fingerprints: ['SHA256:gSZcGRbEb9CPdJyzWES7dOsB2KkkmWw+RZE+NXEHJoQ']\n";
+
+    /// The shape LabLink 0.3 for macOS wrote: loads unchanged, and what this
+    /// version writes back keeps the same keys.
+    #[test]
+    fn a_configuration_with_remote_and_identity_file_loads_and_round_trips() {
+        let text = remote_device(&format!(
+            "{PIN}    ssh_host: box\n    identity_file: /Users/me/.ssh/id_box\n    remote:\n      tailscale:\n        address: 100.64.0.7\n        tailnet: tail1.ts.net\n        node_id: nBOX11CNTRL\n  - name: behind\n    via: box\n    ssh_port: 2205\n    expected_ips: [127.0.0.1]\n"
+        ));
+        let c = Config::parse(&text, "t").unwrap();
+        let d = &c.sites[0].devices[0];
+        assert_eq!(d.identity_file.as_deref(), Some("/Users/me/.ssh/id_box"));
+        let t = d.remote.as_ref().unwrap().tailscale.as_ref().unwrap();
+        assert_eq!(t.node_id.as_deref(), Some("nBOX11CNTRL"));
+        assert_eq!(Config::parse(&c.to_yaml(), "t").unwrap(), c);
+        // One implied tailnet, which is never written to the file.
+        let followed = c.followed_tailnets();
+        assert_eq!(followed.len(), 1);
+        assert_eq!(followed[0].id, OWN_TAILNET_ID);
+        assert!(!valid_site_id(OWN_TAILNET_ID));
+        assert!(!c.to_yaml().contains("tailnets"));
+        let plain = Config::parse(&remote_device(""), "t").unwrap();
+        assert!(plain.followed_tailnets().is_empty());
+        assert!(!plain.to_yaml().contains("remote"));
+        assert!(!plain.to_yaml().contains("identity_file"));
+        // An entry for this computer's own Tailscale is used instead.
+        let own = Config::parse(
+            &format!("tailnets: [{{id: mine, name: Mine}}]\n{text}"),
+            "t",
+        );
+        assert_eq!(own.unwrap().followed_tailnets().len(), 1);
+    }
+
+    #[test]
+    fn remote_never_weakens_the_identity_model() {
+        let ts = |address: &str, tailnet: &str, node: &str| {
+            format!("    remote:\n      tailscale: {{address: '{address}', tailnet: '{tailnet}', node_id: '{node}'}}\n")
+        };
+        let good = ts("box.tail1.ts.net", "tail1.ts.net", "n1");
+        assert!(Config::parse(&remote_device(&format!("{PIN}{good}")), "t").is_ok());
+        for (what, extra) in [
+            ("host_key_fingerprints", good.clone()),
+            ("ssh: true", format!("{PIN}    ssh: false\n{good}")),
+            ("`tailscale:`", format!("{PIN}    remote: {{}}\n")),
+            (
+                "credentials",
+                format!("{PIN}{}", ts("tskey-auth-x", "tail1.ts.net", "n1")),
+            ),
+            (
+                "inside the tailnet",
+                format!("{PIN}{}", ts("box.tail2.ts.net", "tail1.ts.net", "n1")),
+            ),
+            (
+                "inside the tailnet",
+                format!("{PIN}{}", ts("127.0.0.1", "tail1.ts.net", "n1")),
+            ),
+            (
+                "MagicDNS suffix",
+                format!("{PIN}{}", ts("100.64.0.1", "tail1", "n1")),
+            ),
+            (
+                "node_id",
+                format!("{PIN}{}", ts("100.64.0.1", "tail1.ts.net", "n 1")),
+            ),
+            ("identity_file", "    identity_file: ~/.ssh/key\n".into()),
+            ("identity_file", "    identity_file: /h/%d/key\n".into()),
+            (
+                "cannot be combined",
+                format!("{PIN}    via: gw\n    expected_ips: [10.0.0.1]\n{good}  - name: gw\n"),
+            ),
+            (
+                "already used",
+                format!(
+                    "{PIN}{good}  - name: b2\n{}{good}",
+                    PIN.replace("gSZc", "gSZd")
+                ),
+            ),
+        ] {
+            let e = errors(&remote_device(&extra));
+            assert!(e.iter().any(|m| m.contains(what)), "{what}: {e:?}");
+        }
     }
 
     #[test]

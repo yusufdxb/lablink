@@ -14,7 +14,8 @@ different networks and devices, even if some device names overlap.
   A subnet alone is weak evidence (many places use `192.168.1.0/24`); a
   recorded gateway MAC that differs voids it. `lablink site` shows the
   evidence and a confidence of high, medium or low.
-- **AWAY sites are not failures.** Devices of a site you are not at are not
+- **AWAY sites are not failures.** (A device that is in your Tailscale network
+  too can still be used: [TAILNETS.md](TAILNETS.md#devices-of-a-site-you-are-not-at).) Devices of a site you are not at are not
   probed and are reported GRAY with `site_state: away`, never RED. Your
   laptop leaving the lab is not an outage.
 - **UNKNOWN** means two sites match equally well (for example the same

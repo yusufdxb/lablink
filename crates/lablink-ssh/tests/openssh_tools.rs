@@ -359,11 +359,12 @@ fn replayed_public_key_over_a_real_key_exchange_is_refused() {
         let server = std::net::TcpStream::connect(("127.0.0.1", real)).unwrap();
         // sshd keeps an idle connection for its login grace time.
         server
-            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
             .unwrap();
         let (mut c2, mut s2) = (client.try_clone().unwrap(), server.try_clone().unwrap());
         std::thread::spawn(move || {
             let _ = std::io::copy(&mut c2, &mut s2);
+            let _ = s2.shutdown(std::net::Shutdown::Both);
         });
         // Server -> client: rewrite the host key in KEX_ECDH_REPLY (31).
         let (mut client, mut server) = (client, server);
@@ -379,10 +380,17 @@ fn replayed_public_key_over_a_real_key_exchange_is_refused() {
                 buf.splice(i..i + from.len(), to.iter().copied());
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
             }
-            if client.write_all(&buf).is_err() {
+            // The key can arrive in two pieces: what looks like its beginning
+            // waits. A few bytes do not count: other messages end in zeros too.
+            let open = (8..from.len().min(buf.len() + 1))
+                .rev()
+                .find(|n| buf.ends_with(&from[..*n]))
+                .unwrap_or(0);
+            let ready = buf.len() - open;
+            if client.write_all(&buf[..ready]).is_err() {
                 return;
             }
-            buf.clear();
+            buf.drain(..ready);
         }
     });
     let proof = lablink_ssh::prove_host_key(&pinned(d, port, &pubkey(d, "pinned")), PROOF_TIMEOUT);
@@ -425,8 +433,8 @@ fn printed_text_and_exit_status_never_prove_possession() {
         ),
     ] {
         let fake = d.join(name);
-        std::fs::write(&fake, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+
+        lablink_core::program::write_executable(&fake, format!("#!/bin/sh\n{body}\n"), 0o755)
             .unwrap();
         let mut t = pinned(
             d,
@@ -720,12 +728,13 @@ fn a_hostile_client_config_cannot_vouch_for_a_key() {
     keygen(d, "other");
     let (_server, port) = sshd(d, "dev", "hk", "");
     let khc = d.join("khc.sh");
-    std::fs::write(
+
+    lablink_core::program::write_executable(
         &khc,
         format!("#!/bin/sh\necho 'lablink.t.dev {}'\n", pubkey(d, "hk")),
+        0o755,
     )
     .unwrap();
-    std::fs::set_permissions(&khc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let cfg = OwnSshConfig::take();
     // One attack per config, so that one cannot mask another.
     let configs = [

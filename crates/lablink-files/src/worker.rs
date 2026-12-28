@@ -3,6 +3,7 @@
 use crate::{
     fs,
     preferences::Preferences,
+    records,
     transfer::{self, record_item, Hooks, ItemResult},
     transport::{self, Connection, IdentityGuard},
     ConflictAction, Error, Job, Kind, Listing, Outcome, Progress, Result, Side,
@@ -143,6 +144,7 @@ impl Worker {
                         items: handle.items,
                         conflict,
                         verify: None,
+                        records: Some(records::directory()),
                         checkpoint: None,
                     };
                     let result = runtime.block_on(async {
@@ -241,6 +243,9 @@ fn queue_error<T>(error: TrySendError<T>) -> Error {
         .into(),
     )
 }
+/// The longest that cleaning up may hold back what the user waits for.
+const CLEANUP: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub async fn execute_job(
     socket: &std::path::Path,
     job: &Job,
@@ -261,6 +266,7 @@ pub async fn execute_job(
         items: hooks.items.clone(),
         conflict: hooks.conflict.clone(),
         verify: Some(guard.clone()),
+        records: hooks.records.clone(),
         checkpoint: hooks.checkpoint.clone(),
     };
     let result = transport::guarded(
@@ -270,6 +276,16 @@ pub async fn execute_job(
     )
     .await;
     if result.is_err() {
+        // Clean up at once if the connection still answers and the device is
+        // still the verified one. Otherwise the record allows it later.
+        let _ = tokio::time::timeout(
+            CLEANUP,
+            transport::guarded(Some(guard), &CancellationToken::new(), async {
+                connection.cleanup().await;
+                Ok(())
+            }),
+        )
+        .await;
         connection.abort();
         let mut progress = hooks.progress.lock().unwrap();
         if progress.publication == crate::Publication::Requested {
@@ -350,6 +366,11 @@ async fn browse(socket: &std::path::Path, command: BrowseCmd, cancel: &Cancellat
                         fs::remote_mkdir(&connection.sftp, &path, &name).await?;
                     }
                 }
+                let _ = tokio::time::timeout(
+                    CLEANUP,
+                    connection.remove_left_over(&records::directory(), &device),
+                )
+                .await;
                 fs::remote_listing(&connection.sftp, &path, cancel).await
             })
             .await

@@ -74,6 +74,51 @@ In CI, a `v*` tag also gets a Sigstore build-provenance attestation for the
   artifact's `SHA256SUMS` equals a local `scripts/release.sh` build, verify
   the attestations (below), then attach those files to the GitHub release.
 
+## macOS
+
+There is no Apple Developer Program membership, so the Mac version is published
+as an **unsigned preview**, never as a finished release:
+
+1. From the clean release commit:
+   `LABLINK_HELPERS_DIR=<relays> scripts/package-macos.sh`. Without a Developer
+   ID the image is named `LabLink-<version>-arm64-unsigned-preview.dmg` and
+   carries `Read Me First.txt`. Never rename it.
+2. Attach it and list its checksum in the release's `SHA256SUMS`.
+3. Put this in the release notes, above the downloads:
+
+   > **macOS (Apple silicon): unsigned preview.** Not signed with an Apple
+   > Developer ID and not checked by Apple. macOS blocks it until you allow it
+   > under System Settings, Privacy & Security, Open Anyway. See docs/MACOS.md.
+
+4. Never tell people to turn Gatekeeper off.
+
+### With a Developer ID
+
+A signed and notarized image needs the membership. Then:
+
+1. Once: create a "Developer ID Application" certificate (Xcode, Settings,
+   Accounts, or developer.apple.com) so that
+   `security find-identity -v -p codesigning` lists it, and store the notary
+   login in the keychain, never in a file here:
+
+       xcrun notarytool store-credentials lablink-notary
+
+2. From the clean release commit:
+
+       LABLINK_HELPERS_DIR=<relays> \
+       LABLINK_SIGN_IDENTITY="Developer ID Application: <name> (<team>)" \
+         scripts/package-macos.sh
+       LABLINK_NOTARY_PROFILE=lablink-notary \
+         scripts/notarize-macos.sh dist/macos/LabLink-<version>-arm64.dmg
+
+   The second submits the image, waits, staples the ticket and renews
+   `SHA256SUMS`. It refuses an image without a Developer ID.
+3. On a Mac that never had this build, download the image with a browser and
+   open it: no warning but the ordinary "downloaded from the Internet". Then
+   `spctl -a -vv /Applications/LabLink.app` says "Notarized Developer ID".
+4. On that Mac: ROS Connect once by DDS and once by relay (the hardened runtime
+   and the ROS libraries), then `lablink update` from the version before.
+
 ## Maintaining the one-command installer
 
 `scripts/install-linux.sh` selects an explicitly published release with its

@@ -7,10 +7,16 @@ mod app;
 mod files;
 mod flow;
 mod health;
+mod icons;
+mod kit;
+#[cfg(target_os = "macos")]
+mod macos;
 mod onboarding;
+mod ros;
 mod scan;
 mod settings;
 mod term;
+mod terminal_app;
 mod theme;
 mod view;
 mod wizard;
@@ -33,11 +39,13 @@ pub fn version_line() -> String {
     )
 }
 
-/// True when some graphical session is reachable (X11 or Wayland).
+/// True when some graphical session is reachable: X11 or Wayland on Linux.
+/// macOS has neither variable; its window server is asked by opening.
 fn have_display() -> bool {
-    ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()))
+    cfg!(target_os = "macos")
+        || ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()))
 }
 
 const NO_DISPLAY: &str = "no graphical session found (DISPLAY and WAYLAND_DISPLAY are not set), so the desktop app cannot open here. Over SSH or on a server use the command line: `lablink status`, `lablink --help`.";
@@ -71,16 +79,31 @@ fn main() {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("LabLink")
         .with_app_id("lablink-gui")
-        .with_inner_size([1120.0, 850.0])
-        .with_min_inner_size([560.0, 400.0]);
+        .with_inner_size([1160.0, 820.0])
+        .with_min_inner_size([560.0, 440.0]);
+    // In an app bundle macOS shows the bundle's own icon (empty icon data
+    // leaves it alone).
+    let bundled = cfg!(target_os = "macos")
+        && std::env::current_exe()
+            .is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
     match eframe::icon_data::from_png_bytes(LOGO_PNG) {
+        _ if bundled => viewport = viewport.with_icon(egui::IconData::default()),
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(e) => eprintln!("lablink-gui: window icon not loaded: {e}"),
     }
-    let options = eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    // The app installs its own menu bar.
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        options.event_loop_builder = Some(Box::new(|builder| {
+            builder.with_default_menu(false);
+        }));
+    }
     if let Err(e) = eframe::run_native(
         "LabLink",
         options,

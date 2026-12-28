@@ -75,7 +75,34 @@ pub fn runnable(name: &str) -> bool {
 
 /// Terminal emulators from the built-in list that are installed.
 pub fn installed_terminals() -> Vec<&'static str> {
+    if cfg!(target_os = "macos") {
+        let mut list = vec!["Terminal"];
+        list.extend(iterm_installed().then_some("iTerm"));
+        return list;
+    }
     CANDIDATES.into_iter().filter(|c| runnable(c)).collect()
+}
+
+fn iterm_installed() -> bool {
+    Path::new("/Applications/iTerm.app").is_dir()
+        || lablink_core::paths::home()
+            .join("Applications/iTerm.app")
+            .is_dir()
+}
+
+/// The macOS terminal application for the Settings preference: iTerm when
+/// chosen and installed, else Terminal. Linux program names that came along
+/// in a configuration mean Terminal.
+fn mac_terminal(preferred: Option<&str>, iterm: bool) -> Result<&'static str, String> {
+    let chosen = preferred.map(str::trim).unwrap_or_default();
+    let name = Path::new(chosen).file_name().and_then(|s| s.to_str());
+    match name.map(str::to_ascii_lowercase).as_deref() {
+        Some("iterm" | "iterm.app" | "iterm2") if iterm => Ok("iTerm"),
+        Some("iterm" | "iterm.app" | "iterm2") => Err(
+            "iTerm is not in Applications. Choose Terminal in Settings, or install iTerm.".into(),
+        ),
+        _ => Ok("Terminal"),
+    }
 }
 
 /// The `lablink` the terminal runs: the one next to the current executable
@@ -88,7 +115,12 @@ pub fn lablink_binary() -> Result<PathBuf, String> {
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("lablink")))
         .filter(|p| p.is_file());
-    first_trusted(beside, || lablink_core::program::find("lablink").ok())
+    first_trusted(beside, || {
+        // On macOS only the CLI shipped beside the app is run.
+        lablink_core::program::find("lablink")
+            .ok()
+            .filter(|_| !cfg!(target_os = "macos"))
+    })
 }
 
 /// `beside` if it is a trusted executable, else the one `on_path` finds,
@@ -137,11 +169,20 @@ const DIAGNOSTIC_MAX: u64 = 4096;
 /// preference from Settings wins over `$TERMINAL`. Waits up to
 /// [`LAUNCH_GRACE`], so call it off the UI thread. A launcher that exits
 /// non-zero, or that reports an error on stderr, is an `Err` carrying its
-/// diagnostic.
+/// diagnostic. On macOS the terminal is Terminal (or iTerm, if chosen) and
+/// only a failure to open it can be seen.
+///
+/// Any page that needs a terminal uses this, for example "Open ROS terminal"
+/// (`ros shell <device>`).
 pub fn open_lablink_in_terminal(
     lablink_args: &[&str],
     preferred: Option<&str>,
 ) -> Result<String, String> {
+    if cfg!(target_os = "macos") {
+        let app = mac_terminal(preferred, iterm_installed())?;
+        crate::terminal_app::open(app, &lablink_binary()?, lablink_args, None)?;
+        return Ok(app.to_string());
+    }
     let env = preferred
         .map(str::to_string)
         .filter(|p| !p.trim().is_empty())
@@ -269,8 +310,13 @@ mod tests {
         use std::io::{BufRead, BufReader, Write};
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("lab link");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 7\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        lablink_core::program::write_executable(
+            &fake,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 7\n",
+            0o755,
+        )
+        .unwrap();
         let literal = "$(echo should-never-execute) ; \"quoted\"";
         let (_, args) = terminal_command("kitty", &fake, &[literal]);
         let mut child = std::process::Command::new(&args[0])
@@ -291,7 +337,7 @@ mod tests {
         assert!(child.try_wait().unwrap().is_none());
         child.stdin.take().unwrap().write_all(b"\n").unwrap();
         assert_eq!(child.wait().unwrap().code(), Some(7));
-        let (_, args) = terminal_command("kitty", Path::new("/bin/true"), &[]);
+        let (_, args) = terminal_command("kitty", Path::new("/usr/bin/true"), &[]);
         assert!(std::process::Command::new(&args[0])
             .args(&args[1..])
             .stdin(Stdio::null())
@@ -324,8 +370,8 @@ mod tests {
         let good = d.path().join("good");
         std::fs::create_dir(&good).unwrap();
         let other = good.join("lablink");
-        std::fs::write(&other, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        lablink_core::program::write_executable(&other, "#!/bin/sh\n", 0o755).unwrap();
         assert_eq!(
             first_trusted(Some(exe.clone()), || Some(other.clone())).unwrap(),
             other
@@ -352,15 +398,17 @@ mod tests {
     fn fake_terminal(dir: &Path, msg: &str, code: i32) -> (PathBuf, PathBuf) {
         let out = dir.join("env.txt");
         let bin = dir.join("gnome-terminal");
-        std::fs::write(
+        let _ = std::fs::remove_file(&bin); // of an earlier call
+
+        lablink_core::program::write_executable(
             &bin,
             format!(
                 "#!/bin/sh\nenv > '{}'\nprintf '%s\\n' '{msg}' >&2\nexit {code}\n",
                 out.display()
             ),
+            0o755,
         )
         .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         (bin, out)
     }
 
@@ -374,7 +422,7 @@ mod tests {
         std::env::set_var("GNOME_TERMINAL_SERVICE", ":1.999");
         let got = launch(
             bin.to_str().unwrap(),
-            Path::new("/bin/true"),
+            Path::new("/usr/bin/true"),
             &["ssh", "jetson-a"],
             Duration::from_secs(5),
         );
@@ -394,7 +442,7 @@ mod tests {
         let (bin, _) = fake_terminal(d.path(), msg, 0);
         let err = launch(
             bin.to_str().unwrap(),
-            Path::new("/bin/true"),
+            Path::new("/usr/bin/true"),
             &[],
             Duration::from_secs(5),
         )
@@ -407,7 +455,7 @@ mod tests {
         let (bin, _) = fake_terminal(d.path(), "", 3);
         let err = launch(
             bin.to_str().unwrap(),
-            Path::new("/bin/true"),
+            Path::new("/usr/bin/true"),
             &[],
             Duration::from_secs(5),
         )
@@ -420,15 +468,24 @@ mod tests {
     fn a_running_terminal_counts_as_opened() {
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("xterm");
-        std::fs::write(&bin, "#!/bin/sh\nexec sleep 3\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        lablink_core::program::write_executable(&bin, "#!/bin/sh\nexec sleep 3\n", 0o755).unwrap();
         let got = launch(
             bin.to_str().unwrap(),
-            Path::new("/bin/true"),
+            Path::new("/usr/bin/true"),
             &[],
             Duration::from_millis(300),
         );
         assert_eq!(got.unwrap(), bin.to_str().unwrap());
+    }
+
+    #[test]
+    fn macos_uses_terminal_unless_iterm_is_chosen_and_installed() {
+        for p in [None, Some(""), Some("Terminal"), Some("gnome-terminal")] {
+            assert_eq!(mac_terminal(p, true), Ok("Terminal"), "{p:?}");
+        }
+        assert_eq!(mac_terminal(Some("iTerm"), true), Ok("iTerm"));
+        assert!(mac_terminal(Some("iTerm"), false).is_err());
     }
 
     #[test]
@@ -512,6 +569,9 @@ pub fn collect_stderr(child: &mut std::process::Child) -> mpsc::Receiver<String>
 }
 
 pub fn onboarding_terminal(preferred: Option<&str>) -> Result<String, String> {
+    if cfg!(target_os = "macos") {
+        return mac_terminal(preferred, iterm_installed()).map(str::to_string);
+    }
     if let Some(p) = preferred.filter(|p| !p.trim().is_empty()) {
         let base = Path::new(p)
             .file_name()
@@ -575,9 +635,8 @@ mod onboarding_tests {
             // Stand-in executables, so argument construction does not depend
             // on which emulators happen to be installed in a test environment.
             let fake = d.path().join(terminal);
-            std::fs::write(&fake, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
+
+            lablink_core::program::write_executable(&fake, "#!/bin/sh\n", 0o755).unwrap();
             let cmd = onboarding_command(fake.to_str().unwrap(), &cli, &socket, &session).unwrap();
             let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
             assert_eq!(&args[..flags.len()], flags.as_slice());

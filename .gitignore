@@ -3,3 +3,4 @@
 *.db-*
 /soak-results/
 /dist
+__pycache__/

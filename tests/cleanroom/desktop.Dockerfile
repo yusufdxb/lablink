@@ -12,6 +12,11 @@ RUN apt-retry --no-install-recommends \
     && (userdel -r ubuntu 2>/dev/null || true) \
     && useradd -m -u 1000 -s /bin/bash tester \
     && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/tester \
-    && (systemctl mask getty.target console-getty.service 2>/dev/null || true)
+    && (systemctl mask getty.target console-getty.service 2>/dev/null || true) \
+    # Its kernel is the real computer's: in a privileged container these would
+    # replace that computer's own list of foreign program formats (binfmt_misc).
+    && ln -sf /dev/null /etc/systemd/system/systemd-binfmt.service \
+    && ln -sf /dev/null /etc/systemd/system/proc-sys-fs-binfmt_misc.automount \
+    && ln -sf /dev/null /etc/systemd/system/proc-sys-fs-binfmt_misc.mount
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

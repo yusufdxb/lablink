@@ -8,6 +8,8 @@
 mod complete;
 mod guard;
 mod output;
+mod ros_cmds;
+mod ros_env;
 mod scp_cmds;
 mod setup_cmds;
 mod update;
@@ -67,6 +69,14 @@ enum Cmd {
     },
     /// Every site and whether you are there (ACTIVE, AWAY or UNKNOWN).
     Sites {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every configured tailnet (or one) with all its machines: address,
+    /// online, SSH, identity, last seen. Exit 10 when one is not connected.
+    Tailnets {
+        /// Tailnet id.
+        id: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -139,7 +149,8 @@ enum Cmd {
         /// still come first and cannot be weakened.
         #[arg(long = "ssh-opt", value_name = "OPT", allow_hyphen_values = true)]
         ssh_opts: Vec<String>,
-        /// Remote command, after `--`: `lablink ssh DEV -- ls -la`. One word is
+        /// Remote command, after `--`: `lablink ssh DEV -- ls -la`. In this private
+        /// build, leading words that start with `-` are ssh options instead. One word is
         /// a command line, several words are quoted one by one. Never read as
         /// ssh options (use `~/.ssh/config` or `lablink exec` for those).
         #[arg(last = true)]
@@ -332,6 +343,12 @@ enum Cmd {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Connect ROS 2 between this computer and a robot: diagnose, repair and
+    /// verify with real messages. Optional; this computer needs no ROS installation.
+    Ros {
+        #[command(subcommand)]
+        action: ros_cmds::RosAction,
+    },
     /// Validate a configuration file.
     CheckConfig {
         /// [default: $XDG_CONFIG_HOME/lablink/config.yaml]
@@ -373,6 +390,12 @@ enum Cmd {
         #[arg(long, value_name = "RANGE")]
         require: Option<String>,
     },
+    #[cfg_attr(
+        target_os = "macos",
+        command(
+            about = "Update LabLink.app from a .app or .dmg (`--app`), or `--rollback`. `--check` only reports"
+        )
+    )]
     /// Upgrade to the latest release with the official installer (verifies the checksum, then installs the package with apt). `--check` only reports; exit 10 when a newer release is available
     Update {
         /// Only report whether a newer release exists; change nothing.
@@ -393,6 +416,18 @@ enum Cmd {
         /// Run this local installer script instead of downloading it (testing).
         #[arg(long, hide = true)]
         installer: Option<PathBuf>,
+        /// Install this LabLink.app or .dmg over the installed app.
+        #[cfg(target_os = "macos")]
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["check", "migrate", "hold", "unhold", "rollback"])]
+        app: Option<PathBuf>,
+        /// Put back the app the last update replaced.
+        #[cfg(target_os = "macos")]
+        #[arg(long, conflicts_with_all = ["check", "migrate", "hold", "unhold"])]
+        rollback: bool,
+        /// The disk image's checksum [default: from SHA256SUMS beside it]
+        #[cfg(target_os = "macos")]
+        #[arg(long, value_name = "HEX", requires = "app")]
+        sha256: Option<String>,
     },
     /// Install your SSH public key on a device whose host key is pinned (runs ssh-copy-id).
     CopyId {
@@ -447,6 +482,10 @@ enum Cmd {
         config: Option<PathBuf>,
     },
     /// Install lablinkd as a systemd user service (runs as you, no root).
+    #[cfg_attr(
+        target_os = "macos",
+        command(about = "Install lablinkd as a launchd agent (runs as you, no root).")
+    )]
     InstallService {
         /// Print the unit file instead of installing it.
         #[arg(long)]
@@ -459,7 +498,31 @@ enum Cmd {
         daemon_path: Option<PathBuf>,
     },
     /// Stop, disable and remove the systemd user service.
+    #[cfg_attr(
+        target_os = "macos",
+        command(about = "Stop and remove the launchd agent.")
+    )]
     UninstallService,
+    /// Put this app's lablink on PATH with a link (no sudo; never overwrites).
+    #[cfg(target_os = "macos")]
+    InstallCli {
+        /// Directory for the link [default: ~/.local/bin]
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Remove the link made by install-cli.
+    #[cfg(target_os = "macos")]
+    UninstallCli {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Remove LabLink.app, its agent, CLI link, completions and logs.
+    #[cfg(target_os = "macos")]
+    Uninstall {
+        /// Also delete the configuration and state (pins); never ~/.ssh.
+        #[arg(long)]
+        purge: bool,
+    },
     /// Print the shell completion script to stdout.
     Completions {
         #[arg(value_enum)]
@@ -574,7 +637,12 @@ impl From<ClientError> for Fail {
                     // Why it is down (the service's state and the daemon's
                     // last message) saves a trip to the journal.
                     let why = lablink_setup::service::explain_down(std::path::Path::new(&path));
-                    format!("lablinkd is not running (socket {path}: {source}); {}. Start it with `systemctl --user start lablinkd` or run `lablinkd`.", why.join("; "))
+                    let start = if cfg!(target_os = "macos") {
+                        "lablink install-service"
+                    } else {
+                        "systemctl --user start lablinkd"
+                    };
+                    format!("lablinkd is not running (socket {path}: {source}); {}. Start it with `{start}` or run `lablinkd`.", why.join("; "))
                 })
             }
             ClientError::Protocol(m) => Fail::new(exit::FAILURE, "protocol", m),
@@ -654,6 +722,7 @@ fn main() {
         Cmd::Status { json: true, .. }
             | Cmd::Devices { json: true, .. }
             | Cmd::Sites { json: true }
+            | Cmd::Tailnets { json: true, .. }
             | Cmd::Site { json: true, .. }
             | Cmd::Inspect { json: true, .. }
             | Cmd::Discover { json: true, .. }
@@ -670,7 +739,7 @@ fn main() {
             | Cmd::Ping { json: true }
             | Cmd::Doctor { json: true, .. }
             | Cmd::Version { json: true, .. }
-    );
+    ) || matches!(&cmd, Cmd::Ros { action } if ros_cmds::json_mode(action));
     let code = match run(cmd, &client) {
         Ok(c) => c,
         Err(f) => {
@@ -757,6 +826,7 @@ fn command_name(c: &Cmd) -> &'static str {
         Cmd::Status { .. } => "status",
         Cmd::Devices { .. } => "devices",
         Cmd::Sites { .. } => "sites",
+        Cmd::Tailnets { .. } => "tailnets",
         Cmd::Site { .. } => "site",
         Cmd::Inspect { .. } => "inspect",
         Cmd::Discover { .. } => "discover",
@@ -774,6 +844,7 @@ fn command_name(c: &Cmd) -> &'static str {
         Cmd::Metrics { .. } => "metrics",
         Cmd::Ping { .. } => "ping",
         Cmd::Doctor { .. } => "doctor",
+        Cmd::Ros { .. } => "ros",
         Cmd::CheckConfig { .. } => "check-config",
         Cmd::Init { .. } => "init",
         Cmd::Version { .. } => "version",
@@ -785,6 +856,12 @@ fn command_name(c: &Cmd) -> &'static str {
         Cmd::SupportBundle { .. } => "support-bundle",
         Cmd::InstallService { .. } => "install-service",
         Cmd::UninstallService => "uninstall-service",
+        #[cfg(target_os = "macos")]
+        Cmd::InstallCli { .. } => "install-cli",
+        #[cfg(target_os = "macos")]
+        Cmd::UninstallCli { .. } => "uninstall-cli",
+        #[cfg(target_os = "macos")]
+        Cmd::Uninstall { .. } => "uninstall",
         Cmd::Completions { .. } => "completions",
         Cmd::InstallCompletions => "install-completions",
         Cmd::Complete { .. } => "__complete",
@@ -810,7 +887,7 @@ fn run(cmd: Cmd, client: &Client) -> R {
             | Cmd::Doctor { .. }
             | Cmd::CopyId { .. }
             | Cmd::OnboardSsh { .. }
-    );
+    ) || matches!(&cmd, Cmd::Ros { action } if ros_cmds::needs_daemon(action));
     if gated
         || matches!(
             &cmd,
@@ -859,10 +936,9 @@ fn run(cmd: Cmd, client: &Client) -> R {
                         );
                     }
                 } else if std::io::stdout().is_terminal()
-                    && r.devices.iter().any(|d| {
-                        d.color != Color::Green
-                            && d.site_state != lablink_core::site::SiteState::Away
-                    })
+                    && r.devices
+                        .iter()
+                        .any(|d| d.color != Color::Green && d.in_reach())
                 {
                     println!(
                         "\n`lablink status <device>` explains what is wrong and what to do next."
@@ -871,6 +947,7 @@ fn run(cmd: Cmd, client: &Client) -> R {
                 if device.is_none() && multi && site.is_none() && !all {
                     print!("{}", output::other_sites(&r));
                 }
+                print!("{}", output::tailnets_section(&r.tailnets));
             }
             Ok(match (&device, r.devices.first()) {
                 (Some(_), Some(d)) => color_exit(d.color),
@@ -1127,6 +1204,45 @@ fn run(cmd: Cmd, client: &Client) -> R {
             }
             Ok(exit::OK)
         }
+        Cmd::Tailnets { id, json } => {
+            let r: StatusReport = client.call_typed(&Request::Status {
+                device: None,
+                site: None,
+                all: false,
+            })?;
+            let nets: Vec<_> = r
+                .tailnets
+                .into_iter()
+                .filter(|t| id.as_ref().is_none_or(|i| t.id.eq_ignore_ascii_case(i)))
+                .collect();
+            if nets.is_empty() {
+                return Err(match id {
+                    Some(i) => Fail::new(
+                        exit::DEVICE_NOT_FOUND,
+                        "device_not_found",
+                        format!("no tailnet '{i}' in the configuration"),
+                    ),
+                    None => Fail::new(
+                        exit::FAILURE,
+                        "no_tailnets",
+                        "no tailnets in the configuration (see docs/TAILNETS.md)",
+                    ),
+                });
+            }
+            if json {
+                print_json(&json!({ "schema_version": SCHEMA_VERSION, "tailnets": nets }));
+            } else {
+                print!("{}", output::tailnets_section(&nets).trim_start());
+            }
+            let up = |t: &lablink_core::model::TailnetStatus| {
+                t.state == lablink_core::model::TailnetState::Connected
+            };
+            Ok(if nets.iter().all(up) {
+                exit::OK
+            } else {
+                color_exit(Color::Yellow)
+            })
+        }
         Cmd::Site { action: None, json } => {
             let r: lablink_core::site::SitesReport = client.call_typed(&Request::Sites)?;
             if json {
@@ -1280,6 +1396,7 @@ fn run(cmd: Cmd, client: &Client) -> R {
                 all,
                 availability,
                 expect,
+                untyped: None,
             };
             let report = lablink_doctor::run(client, &checks, &opts).map_err(|e| match e {
                 lablink_doctor::DoctorError::Client(c) => Fail::from(c),
@@ -1304,6 +1421,7 @@ fn run(cmd: Cmd, client: &Client) -> R {
             }
             Ok(report.exit_code())
         }
+        Cmd::Ros { action } => ros_cmds::cmd_ros(client, action),
         Cmd::CheckConfig { path } => {
             let p = path.unwrap_or_else(lablink_core::paths::default_config_path);
             match lablink_core::Config::load(&p) {
@@ -1378,7 +1496,7 @@ fn run(cmd: Cmd, client: &Client) -> R {
                     Some(p) => p,
                     None => service::find_daemon().map_err(svc)?,
                 };
-                print!("{}", service::unit_text(&daemon).map_err(svc)?);
+                print!("{}", service::definition_text(&daemon).map_err(svc)?);
                 return Ok(exit::OK);
             }
             for line in service::install(!no_enable).map_err(svc)? {
@@ -1408,6 +1526,12 @@ fn run(cmd: Cmd, client: &Client) -> R {
             }
             Ok(exit::OK)
         }
+        #[cfg(target_os = "macos")]
+        Cmd::InstallCli { dir } => setup_cmds::cmd_install_cli(dir),
+        #[cfg(target_os = "macos")]
+        Cmd::UninstallCli { dir } => setup_cmds::cmd_uninstall_cli(dir),
+        #[cfg(target_os = "macos")]
+        Cmd::Uninstall { purge } => setup_cmds::cmd_uninstall(purge),
         Cmd::Init {
             site,
             networks,
@@ -1439,6 +1563,12 @@ fn run(cmd: Cmd, client: &Client) -> R {
             reason,
             unhold,
             installer,
+            #[cfg(target_os = "macos")]
+            app,
+            #[cfg(target_os = "macos")]
+            rollback,
+            #[cfg(target_os = "macos")]
+            sha256,
         } => {
             let state = lablink_core::paths::default_state_dir();
             if hold {
@@ -1446,6 +1576,10 @@ fn run(cmd: Cmd, client: &Client) -> R {
             } else if unhold {
                 update::cmd_unhold(&state)
             } else {
+                #[cfg(target_os = "macos")]
+                if rollback || app.is_some() {
+                    return update::cmd_app(&state, app.as_deref(), sha256.as_deref());
+                }
                 update::cmd_update(&state, check, migrate, installer)
             }
         }
@@ -1512,6 +1646,12 @@ fn resolve_target(
         device: device.into(),
         batch,
     })?;
+    if let Some(asked) = &r.fallback_for {
+        eprintln!(
+            "lablink: '{asked}' does not answer at its own address; using the same machine (same pinned host key) at {}",
+            r.id
+        );
+    }
     if r.host_key_alias.is_none() && !unpinned {
         return Err(Fail::new(
             exit::REFUSED,
@@ -1606,11 +1746,15 @@ fn cmd_ssh(
             .map(|u| format!("{u}@"))
             .unwrap_or_default();
         eprintln!(
-            "lablink: {} -> {who}{}:{} ({})",
+            "lablink: {} -> {who}{}:{} ({}){}",
             shown(&r),
             r.ip,
             r.port,
-            describe_identity(&r)
+            describe_identity(&r),
+            r.network_path
+                .as_ref()
+                .map(|n| format!(" through tailnet {n}"))
+                .unwrap_or_default()
         );
     }
     let err = match lablink_core::program::command(&t.binary) {
@@ -1784,7 +1928,8 @@ fn cmd_exec(
              but the remote command may still be running on {}",
             shown(&r)
         );
-    } else if r.shared_name {
+    } else if r.shared_name && !device.contains('/') {
+        // The name alone was ambiguous; with its site it was not.
         eprintln!(
             "lablink: ran on {} (the device of that name at your current site)",
             r.id

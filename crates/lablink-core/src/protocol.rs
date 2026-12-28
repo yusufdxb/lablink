@@ -111,6 +111,8 @@ pub enum Request {
     },
     /// Daemon resource usage and activity counters.
     Metrics,
+    /// Look at the stored ROS connections now (one was made or changed).
+    RosRefresh,
     /// Every site with its state, evidence and the local detection signals.
     Sites,
     /// Choose the active site by hand (`site`), or return to automatic

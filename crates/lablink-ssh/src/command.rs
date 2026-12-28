@@ -385,8 +385,17 @@ pub fn validate_ssh_opt(o: &str) -> Result<(), String> {
     if o.chars().any(|c| c.is_control()) {
         return bad("control character");
     }
-    if VALUE_OPTIONS.contains(flag) && ch.next().is_none() {
-        return bad(&format!("-{flag} needs its value attached"));
+    // `-Nf` is several options; the first that takes a value has the rest.
+    let letters = &o[1..];
+    let (at, last) = letters
+        .char_indices()
+        .find(|(_, c)| VALUE_OPTIONS.contains(*c))
+        .unwrap_or((0, flag));
+    if VALUE_OPTIONS.contains(last) && at + last.len_utf8() == letters.len() {
+        return bad(&format!("-{last} needs its value attached"));
+    }
+    if last == 'S' {
+        return bad("another master connection could lead to a machine whose host key LabLink did not check");
     }
     Ok(())
 }
@@ -903,11 +912,26 @@ mod tests {
             "-p2222",
             "-i/k/id",
             "-Jhop",
+            "-Nf",
+            "-NL1:h:2",
         ] {
             assert!(validate_ssh_opt(ok).is_ok(), "{ok}");
         }
         for bad in [
-            "", "ls", "-", "--", "--help", "-o", "-L", "-J", "-p", "-N\n",
+            "",
+            "ls",
+            "-",
+            "--",
+            "--help",
+            "-o",
+            "-L",
+            "-J",
+            "-p",
+            "-N\n",
+            "-S/tmp/x",
+            "-NS/tmp/x",
+            "-NL",
+            "-No",
         ] {
             assert!(validate_ssh_opt(bad).is_err(), "{bad:?}");
         }
@@ -1085,13 +1109,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lablink-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("ssh");
-        std::fs::write(
+
+        lablink_core::program::write_executable(
             &fake,
             "#!/bin/sh\necho 'ssh: connect: Resource temporarily unavailable' >&2\nexit 255\n",
+            0o755,
         )
         .unwrap();
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
         let mut t = target(true);
         t.binary = fake.display().to_string();
         let a = build_args(&t, &Mode::Interactive, &[]);
@@ -1134,6 +1158,8 @@ mod tests {
             connect_timeout_s: 5,
             ssh_options: Default::default(),
             proxy_command: None,
+            network_path: None,
+            fallback_for: None,
         };
         assert!(Target::from_resolve(&r).is_err());
     }
@@ -1159,6 +1185,8 @@ mod tests {
             connect_timeout_s: 5,
             ssh_options: Default::default(),
             proxy_command: None,
+            network_path: None,
+            fallback_for: None,
         }
     }
 

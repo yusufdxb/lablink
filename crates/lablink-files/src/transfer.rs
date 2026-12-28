@@ -6,7 +6,8 @@ use crate::{
 };
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
-use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use futures_util::stream::{FuturesOrdered, StreamExt};
+use russh_sftp::protocol::{FileAttributes, OpenFlags, SftpHandle};
 use sha2::{Digest, Sha256};
 use std::{
     future::Future,
@@ -49,6 +50,8 @@ pub struct Hooks {
     pub items: Arc<Mutex<Vec<ItemResult>>>,
     pub conflict: ConflictCallback,
     pub verify: Option<crate::transport::IdentityGuard>,
+    /// Where temporary files are recorded until they are removed.
+    pub records: Option<std::path::PathBuf>,
     /// Deterministic fault scheduling for transport/filesystem adversarial tests.
     pub checkpoint: Option<CheckpointCallback>,
 }
@@ -84,7 +87,7 @@ pub(crate) fn record_item(items: &Mutex<Vec<ItemResult>>, mut item: ItemResult) 
     } else {
         items[MAX_ITEM_RESULTS - 2] = ItemResult {
             path: String::new(),
-            result: "Further individual results omitted; counts remain exact. Remote staging paths may be omitted. Inspect the destination before recovery; never delete by prefix.".into(),
+            result: "Further individual results omitted; counts remain exact. Check the destination for the rest.".into(),
         };
         items[MAX_ITEM_RESULTS - 1] = item;
     }
@@ -305,14 +308,38 @@ impl PayloadRate {
     }
 }
 
+/// Bytes in one request.
+const CHUNK: usize = 32 * 1024;
+
+/// How many requests may be under way. One at a time moves one block for each
+/// round trip, which is fine beside the device and very slow over a distance.
+/// It grows while the answers are quick, so that on a slow link no request
+/// waits behind megabytes of others until it times out.
+struct Ahead(usize);
+impl Ahead {
+    const MOST: usize = 64;
+    const QUICK: Duration = Duration::from_millis(500);
+    fn new() -> Self {
+        Self(4)
+    }
+    fn answered(&mut self, took: Duration) {
+        self.0 = if took < Self::QUICK {
+            (self.0 + 1).min(Self::MOST)
+        } else {
+            (self.0 / 2).max(1)
+        };
+    }
+}
+
 struct Engine<'a> {
     connection: &'a Connection,
     hooks: &'a Hooks,
+    device: &'a str,
     cancel: &'a CancellationToken,
     rate: PayloadRate,
     progress: Progress,
 }
-impl Engine<'_> {
+impl<'c> Engine<'c> {
     fn checkpoint(&self, boundary: Boundary, path: &str, staging: Option<&str>) -> Result<()> {
         if let Some(callback) = &self.hooks.checkpoint {
             callback(Checkpoint {
@@ -328,6 +355,52 @@ impl Engine<'_> {
         check_cancel(self.cancel)?;
         if let Some(guard) = &self.hooks.verify {
             guard.check()?;
+        }
+        Ok(())
+    }
+    /// The first `size` bytes of an open remote file, in order, with requests
+    /// under way ahead of the block that is handled. The identity is checked
+    /// before every request.
+    async fn read_remote(
+        &mut self,
+        handle: &SftpHandle,
+        size: u64,
+        invalid: &str,
+        mut each: impl FnMut(&mut Self, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let sftp = &self.connection.sftp;
+        let (mut asked, mut done) = (0u64, 0u64);
+        let (mut ahead, mut queue) = (Ahead::new(), FuturesOrdered::new());
+        while done < size {
+            while asked < size && queue.len() < ahead.0 {
+                self.verify()?;
+                let (at, length) = (asked, (size - asked).min(CHUNK as u64) as u32);
+                queue.push_back(async move {
+                    let sent = Instant::now();
+                    let answer = sftp.read(handle.clone(), at, length).await;
+                    (length, sent.elapsed(), answer)
+                });
+                asked += u64::from(length);
+            }
+            let Some((mut left, took, answer)) = queue.next().await else {
+                return Err(Error::Refused(invalid.into()));
+            };
+            ahead.answered(took);
+            let mut data = answer?.data;
+            loop {
+                if data.is_empty() || data.len() > left as usize {
+                    return Err(Error::Refused(invalid.into()));
+                }
+                each(self, &data)?;
+                done += data.len() as u64;
+                left -= data.len() as u32;
+                if left == 0 {
+                    break;
+                }
+                // A server may answer with less than it was asked for.
+                self.verify()?;
+                data = sftp.read(handle.clone(), done, left).await?.data;
+            }
         }
         Ok(())
     }
@@ -485,8 +558,13 @@ impl Engine<'_> {
         self.verify()?;
         fs::remote_dir(&self.connection.sftp, parent).await?;
         self.verify()?;
-        self.connection.plan_stage(&temporary);
-        let handle = self
+        self.connection.plan_stage(
+            &temporary,
+            dest,
+            before.len(),
+            self.hooks.records.as_deref().map(|d| (d, self.device)),
+        )?;
+        let opened = self
             .connection
             .sftp
             .open(
@@ -497,10 +575,16 @@ impl Engine<'_> {
                     ..FileAttributes::empty()
                 },
             )
-            .await?
-            .handle;
+            .await;
+        if matches!(opened, Err(russh_sftp::client::error::Error::Status(_))) {
+            // The server refused: whatever has that name is not of this upload.
+            self.connection.forget_stage(&temporary);
+        }
+        let handle = opened?.handle;
         self.connection
             .stage_state(&temporary, RemoteStageState::Created);
+        let made = self.connection.sftp.fstat(handle.clone()).await?.attrs;
+        self.connection.stage_made(&temporary, self.device, &made);
         self.progress.publication = Publication::NotRequested;
         self.checkpoint(Boundary::StageCreated, dest, Some(&temporary))?;
         self.verify()?;
@@ -509,27 +593,41 @@ impl Engine<'_> {
         self.publish("Uploading");
         let mut offset = 0;
         let mut hash = Sha256::new();
-        let mut buf = [0u8; 32 * 1024];
+        let mut buf = [0u8; CHUNK];
+        let sftp = &self.connection.sftp;
+        let (mut ahead, mut queue) = (Ahead::new(), FuturesOrdered::new());
+        let mut more = true;
         loop {
-            self.verify()?;
-            let n = source.read(&mut buf)?;
-            if n == 0 {
+            while more && queue.len() < ahead.0 {
+                self.verify()?;
+                let n = source.read(&mut buf)?;
+                if n == 0 {
+                    more = false;
+                    break;
+                }
+                if offset + n as u64 > before.len() {
+                    return Err(Error::Refused("Source grew during transfer".into()));
+                }
+                self.verify()?;
+                hash.update(&buf[..n]);
+                let (at, data, handle) = (offset, buf[..n].to_vec(), handle.clone());
+                queue.push_back(async move {
+                    let sent = Instant::now();
+                    let answer = sftp.write(handle, at, data).await;
+                    (n as u64, sent.elapsed(), answer)
+                });
+                offset += n as u64;
+            }
+            let Some((n, took, answer)) = queue.next().await else {
                 break;
-            }
-            if offset + n as u64 > before.len() {
-                return Err(Error::Refused("Source grew during transfer".into()));
-            }
-            self.verify()?;
-            self.connection
-                .sftp
-                .write(handle.clone(), offset, buf[..n].to_vec())
-                .await?;
-            hash.update(&buf[..n]);
-            offset += n as u64;
-            self.progress.bytes += n as u64;
+            };
+            answer?;
+            ahead.answered(took);
+            self.progress.bytes += n;
             self.publish("Uploading");
             self.checkpoint(Boundary::ChunkWritten, dest, Some(&temporary))?;
         }
+        drop(queue);
         self.checkpoint(Boundary::Copied, dest, Some(&temporary))?;
         self.publish("Verifying local source");
         if offset != before.len() || !same_local(&before, &source.metadata()?) {
@@ -570,23 +668,14 @@ impl Engine<'_> {
         }
         // Verify bytes on the held handle, not by reopening an arbitrary path.
         let mut copied = Sha256::new();
-        let mut checked = 0;
-        while checked < offset {
-            self.verify()?;
-            let length = (offset - checked).min(32 * 1024) as u32;
-            let bytes = self
-                .connection
-                .sftp
-                .read(handle.clone(), checked, length)
-                .await?
-                .data;
-            if bytes.is_empty() || bytes.len() > length as usize {
-                return Err(Error::Refused("Invalid remote staging data".into()));
-            }
-            copied.update(&bytes);
-            checked += bytes.len() as u64;
-        }
+        self.read_remote(&handle, offset, "Invalid remote staging data", |_, b| {
+            copied.update(b);
+            Ok(())
+        })
+        .await?;
         if copied.finalize().as_slice() != expected {
+            self.connection
+                .stage_state(&temporary, RemoteStageState::Substituted);
             return Err(Error::Refused(
                 "Remote staging content changed; publication refused".into(),
             ));
@@ -597,6 +686,8 @@ impl Engine<'_> {
         self.verify()?;
         let entry = self.connection.sftp.lstat(temporary.clone()).await?.attrs;
         if fs::remote_kind(&entry) != Kind::File || !same_remote(&staged, &entry) {
+            self.connection
+                .stage_state(&temporary, RemoteStageState::Substituted);
             return Err(Error::Refused(
                 "Remote staging substituted; publication refused".into(),
             ));
@@ -616,30 +707,23 @@ impl Engine<'_> {
         self.verify()?;
         let opened = self.connection.sftp.fstat(named.clone()).await?.attrs;
         if fs::remote_kind(&opened) != Kind::File || !same_remote(&staged, &opened) {
+            self.connection
+                .stage_state(&temporary, RemoteStageState::Substituted);
             return Err(Error::Refused(
                 "Remote staging pathname changed while verifying".into(),
             ));
         }
         let mut named_hash = Sha256::new();
-        let mut checked = 0;
-        while checked < offset {
-            self.verify()?;
-            let length = (offset - checked).min(32 * 1024) as u32;
-            let bytes = self
-                .connection
-                .sftp
-                .read(named.clone(), checked, length)
-                .await?
-                .data;
-            if bytes.is_empty() || bytes.len() > length as usize {
-                return Err(Error::Refused("Invalid staging pathname data".into()));
-            }
-            named_hash.update(&bytes);
-            checked += bytes.len() as u64;
-        }
+        self.read_remote(&named, offset, "Invalid staging pathname data", |_, b| {
+            named_hash.update(b);
+            Ok(())
+        })
+        .await?;
         self.verify()?;
         let after = self.connection.sftp.fstat(named.clone()).await?.attrs;
         if !same_remote(&staged, &after) || named_hash.finalize().as_slice() != expected {
+            self.connection
+                .stage_state(&temporary, RemoteStageState::Substituted);
             return Err(Error::Refused(
                 "Remote staging pathname content changed; publication refused".into(),
             ));
@@ -652,14 +736,19 @@ impl Engine<'_> {
         self.verify()?;
         let entry = self.connection.sftp.lstat(temporary.clone()).await?.attrs;
         if fs::remote_kind(&entry) != Kind::File || !same_remote(&staged, &entry) {
+            self.connection
+                .stage_state(&temporary, RemoteStageState::Substituted);
             return Err(Error::Refused(
                 "Remote staging substituted before publication".into(),
             ));
         }
         self.verify()?;
         self.progress.publication = Publication::Requested;
-        self.connection
-            .stage_state(&temporary, RemoteStageState::PublicationRequested);
+        self.connection.stage_recorded(
+            &temporary,
+            self.device,
+            RemoteStageState::PublicationRequested,
+        );
         self.publish("Publishing; interruption can leave outcome uncertain");
         let result = self
             .connection
@@ -671,24 +760,35 @@ impl Engine<'_> {
             self.progress.publication = Publication::Uncertain;
             self.connection
                 .stage_state(&temporary, RemoteStageState::PublicationUncertain);
-            self.publish("Publication failed; staging retained");
+            self.publish("Publication failed");
             return Err(error.into());
         }
         self.progress.publication = Publication::Confirmed;
         self.connection
-            .stage_state(&temporary, RemoteStageState::Published);
+            .stage_recorded(&temporary, self.device, RemoteStageState::Published);
         self.progress.files_done += 1;
         record_item(
             &self.hooks.items,
             ItemResult {
                 path: dest.into(),
-                result: format!("Uploaded; private staging retained: {temporary}"),
+                result: "Uploaded and verified".into(),
             },
         );
         self.publish("Finalizing upload");
         self.checkpoint(Boundary::Published, dest, Some(&temporary))?;
         self.verify()?;
+        // The new name has to be on the disk before the old one goes: a power
+        // cut on the device must not take both.
+        let synced = self.connection.sftp.fsync(handle.clone()).await.is_ok();
         self.connection.sftp.close(handle).await?;
+        if !synced {
+            return Ok(()); // complete; the temporary name goes another time
+        }
+        // The file has its real name now. Linking and then removing the
+        // temporary name is a rename that can never replace a file, on every
+        // server. A removal that fails is no failed upload: it is reported and
+        // tried again later.
+        let _ = self.connection.discard_stage(&temporary).await;
         Ok(())
     }
     fn download_node<'a>(
@@ -878,49 +978,29 @@ impl Engine<'_> {
         self.checkpoint(Boundary::StageCreated, &node.remote_path, Some(&temporary))?;
         self.publish("Downloading");
         let size = node.attrs.size.unwrap();
-        let mut offset = 0;
         let mut copied = Sha256::new();
-        while offset < size {
-            self.verify()?;
-            let length = (size - offset).min(32 * 1024) as u32;
-            let data = self
-                .connection
-                .sftp
-                .read(handle.clone(), offset, length)
-                .await?
-                .data;
-            if data.is_empty() || data.len() > length as usize {
-                return Err(Error::Refused(
-                    "Server returned invalid file data length".into(),
-                ));
-            }
-            stage.file.write_all(&data)?;
-            copied.update(&data);
-            offset += data.len() as u64;
-            self.progress.bytes += data.len() as u64;
-            self.publish("Downloading");
-            self.checkpoint(Boundary::ChunkWritten, &node.remote_path, Some(&temporary))?;
-        }
+        self.read_remote(
+            &handle,
+            size,
+            "Server returned invalid file data length",
+            |engine, data| {
+                stage.file.write_all(data)?;
+                copied.update(data);
+                engine.progress.bytes += data.len() as u64;
+                engine.publish("Downloading");
+                engine.checkpoint(Boundary::ChunkWritten, &node.remote_path, Some(&temporary))
+            },
+        )
+        .await?;
         self.checkpoint(Boundary::Copied, &node.remote_path, Some(&temporary))?;
         self.publish("Verifying remote source");
         // A second bounded pass detects persisted same-size, same-mtime edits.
-        let mut checked = 0;
         let mut reread = Sha256::new();
-        while checked < size {
-            self.verify()?;
-            let length = (size - checked).min(32 * 1024) as u32;
-            let bytes = self
-                .connection
-                .sftp
-                .read(handle.clone(), checked, length)
-                .await?
-                .data;
-            if bytes.is_empty() || bytes.len() > length as usize {
-                return Err(Error::Refused("Invalid source verification data".into()));
-            }
-            reread.update(&bytes);
-            checked += bytes.len() as u64;
-        }
+        self.read_remote(&handle, size, "Invalid source verification data", |_, b| {
+            reread.update(b);
+            Ok(())
+        })
+        .await?;
         self.verify()?;
         let after = self.connection.sftp.fstat(handle.clone()).await?.attrs;
         let expected = copied.finalize();
@@ -941,7 +1021,7 @@ impl Engine<'_> {
         stage.file.seek(SeekFrom::Start(0))?;
         let mut staged_hash = Sha256::new();
         let mut checked = 0;
-        let mut buffer = [0u8; 32 * 1024];
+        let mut buffer = [0u8; CHUNK];
         loop {
             self.verify()?;
             let length = stage.file.read(&mut buffer)?;
@@ -1059,6 +1139,7 @@ pub async fn run(
     let mut engine = Engine {
         connection,
         hooks,
+        device: &job.device,
         cancel,
         rate: PayloadRate::new(Instant::now()),
         progress: Progress {
@@ -1126,6 +1207,15 @@ mod diagnostic_tests {
     }
 
     #[test]
+    fn requests_go_ahead_only_while_answers_are_quick() {
+        let mut a = Ahead::new();
+        (0..200).for_each(|_| a.answered(Duration::from_millis(40)));
+        assert_eq!(a.0, Ahead::MOST);
+        (0..200).for_each(|_| a.answered(Duration::from_secs(3)));
+        assert_eq!(a.0, 1, "one at a time on a very slow link, never none");
+    }
+
+    #[test]
     fn frequent_payload_updates_preserve_the_previous_measurement() {
         let start = Instant::now();
         let mut rate = PayloadRate::new(start);
@@ -1155,7 +1245,7 @@ mod diagnostic_tests {
                 &items,
                 ItemResult {
                     path: format!("/tree/item-{index}"),
-                    result: "Uploaded; private staging retained".into(),
+                    result: "Uploaded and verified".into(),
                 },
             );
         }

@@ -185,7 +185,19 @@ pub fn explain(d: &DeviceStatus) -> Option<Explanation> {
     } else {
         d.site_name.as_str()
     };
-    if d.site_state == crate::site::SiteState::Away {
+    if !d.in_reach() {
+        if let Some(t) = &d.tailnet {
+            return Some(ex(
+                d,
+                Color::Gray,
+                "Offline",
+                format!("{n} is not connected to {} now.", t.name),
+                vec![],
+                "it is switched off, asleep or without internet",
+                "Nothing to do here: LabLink uses it again as soon as it is back.".into(),
+                vec![],
+            ));
+        }
         return Some(ex(
             d,
             Color::Gray,
@@ -506,6 +518,7 @@ mod tests {
             interface: None,
             network_name: None,
             via: None,
+            tailnet: None,
             monitoring: true,
             reasons: vec![],
             services: vec![],

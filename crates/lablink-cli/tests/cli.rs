@@ -39,9 +39,8 @@ fn setup(extra_devices: &str) -> Env {
 fn setup_in(extra_devices: &str, state_name: &str) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let ssh = dir.path().join("fake-ssh");
-    std::fs::write(&ssh, FAKE_SSH).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    lablink_core::program::write_executable(&ssh, FAKE_SSH, 0o755).unwrap();
     let net = FakeNet::new(&["10.9.0.2/24"]);
     net.add(
         "10.9.0.31",
@@ -116,17 +115,17 @@ fn recorded_args(e: &Env) -> Vec<String> {
 
 #[test]
 fn bare_command_launches_paired_gui_without_a_daemon_and_preserves_status() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("lablink");
     let gui = dir.path().join("lablink-gui");
-    std::fs::copy(env!("CARGO_BIN_EXE_lablink"), &cli).unwrap();
-    std::fs::write(
+    let program = std::fs::read(env!("CARGO_BIN_EXE_lablink")).unwrap();
+    lablink_core::program::write_executable(&cli, program, 0o755).unwrap();
+    lablink_core::program::write_executable(
         &gui,
         "#!/bin/sh\nprintf '%s\\n' \"$LABLINK_SOCKET\"\nexit 37\n",
+        0o755,
     )
     .unwrap();
-    std::fs::set_permissions(&gui, std::fs::Permissions::from_mode(0o755)).unwrap();
     for args in [vec![], vec!["--socket", "/tmp/socket with spaces;$(false)"]] {
         let output = Command::new(&cli)
             .args(&args)
@@ -1171,19 +1170,15 @@ fn a_path_in_an_error_cannot_forge_lines_or_drive_the_terminal() {
 
 /// Make the "remote" `df` report this use, whatever the host's disk holds.
 fn fake_df(e: &Env, used_pct: u32) {
-    use std::os::unix::fs::PermissionsExt;
     let bin = e._dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let df = bin.join("df");
-    std::fs::write(
-        &df,
-        format!(
+    let _ = std::fs::remove_file(&df); // of an earlier call
+
+    lablink_core::program::write_executable(&df, format!(
             "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho '/dev/fixture 100 {used_pct} {} {used_pct}% /'\n",
             100 - used_pct
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&df, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ), 0o755).unwrap();
 }
 
 #[test]

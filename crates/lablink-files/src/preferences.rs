@@ -18,6 +18,12 @@ pub struct Preferences {
     /// Desktop appearance; absent in older preferences means True Black.
     #[serde(default)]
     pub appearance: String,
+    /// Show the ROS workspace; unset: only when a ROS connection exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ros_workspace: Option<bool>,
+    /// The first-launch setup was finished or skipped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub onboarding_seen: bool,
     pub devices: BTreeMap<String, Locations>,
 }
 impl Preferences {

@@ -112,6 +112,7 @@ are not fallback triggers either: report them.
 | 8 | Ambiguous device name: it exists at several sites; use `site/name` | device commands |
 | 10 / 11 / 12 | `status <device>` is YELLOW / RED / GRAY (GRAY includes AWAY) | `status <device>`, `doctor` |
 | 10 | A newer release is available | `update --check` |
+| 0 / 10 / 11 / 12 | ROS connection verified / verified with limits / failed / not verified; 7: a permission or a person is needed ([ROS.md](ROS.md#what-connected-means)) | `ros connect`, `ros check`, `ros status <device>` |
 | 124 | `exec --timeout` expired; the local ssh was stopped (the remote command may still be running, see below) | `exec` |
 | 255 | The OpenSSH client failed (connection, authentication, host key) | `exec`, `ssh` |
 | anything else | For `exec` and `ssh`: the remote command's own exit code, passed through unchanged | `exec`, `ssh` |
@@ -295,6 +296,8 @@ Every exit code keeps its meaning; only the set of devices that count changes. A
    "checks": [{"id": "ssh", "kind": "ssh", "label": "SSH", "status": "ok|warn|fail|skip", "detail": "host key pinned"}],
    "duration_ms": 812}]}
 ```
+
+A check with `"status": "skip"` and `"not_checked": true` (since 0.4.6; left out otherwise) could not run, for example because the device was not found or had no SSH session: nothing is known. `skip` without it means that there is nothing to check, such as no temperature sensor.
 
 Devices are sorted by site and name, and checks keep their configured order (`ssh` first); keys are in a fixed order. Only measured values (`duration_ms`, and live readings such as GPU utilization, temperatures, disk use and rtt inside `detail`) change between runs; compare on `verdict`, `color`, `expected_off` and `status`. `availability` and `expected_off` (added in 0.4.4, `schema_version` stays 1: additive) are absent in older reports and default to `always` and `false`. A `skip` never degrades a device; GRAY devices and failed sessions skip their remaining checks.
 

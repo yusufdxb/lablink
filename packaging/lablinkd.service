@@ -10,9 +10,11 @@ RestartSec=5s
 KillSignal=SIGTERM
 TimeoutStopSec=15s
 Environment=LABLINK_LOG=info
-# Guard rails: the daemon needs a handful of threads and no privileges.
+# Guard rails: no privileges; room for ssh and tailscale helpers, and for a
+# check of a ROS connection (only if you made one): ssh, a ROS test node and
+# possibly a container client for a few seconds.
 NoNewPrivileges=yes
-TasksMax=64
+TasksMax=256
 
 [Install]
 WantedBy=default.target

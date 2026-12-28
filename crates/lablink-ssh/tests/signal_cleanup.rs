@@ -53,15 +53,18 @@ fn signals_to_parent_kill_the_owned_group_and_preserve_status() {
             .unwrap();
         let marker = dir.path().join("pids");
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !marker.exists() {
+        // The shell creates the file first and writes the line a little later.
+        let pids = loop {
+            let line = std::fs::read_to_string(&marker).unwrap_or_default();
+            if line.ends_with('\n') {
+                break line
+                    .split_whitespace()
+                    .map(|s| s.parse::<u32>().unwrap())
+                    .collect::<Vec<_>>();
+            }
             assert!(Instant::now() < deadline, "child did not start");
             std::thread::sleep(Duration::from_millis(10));
-        }
-        let pids = std::fs::read_to_string(marker)
-            .unwrap()
-            .split_whitespace()
-            .map(|s| s.parse::<u32>().unwrap())
-            .collect::<Vec<_>>();
+        };
         assert_eq!(pids.len(), 2);
         assert!(pids.iter().all(|pid| live(*pid)));
         // SAFETY: signal only the isolated subprocess, whose PID we own.

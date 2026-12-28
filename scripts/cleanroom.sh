@@ -19,7 +19,7 @@
 #
 # Usage: BASE=ubuntu:20.04 scripts/cleanroom.sh [OUT_DIR]
 # Needs: docker (privileged containers for systemd), dist/ from
-# scripts/release.sh, ffmpeg on the host (PNG screenshots; the GUI-only steps read the layout from a screenshot).
+# scripts/release.sh, ffmpeg on the host (PNG screenshots).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -156,8 +156,8 @@ as_tester 'test -x /usr/bin/lablinkd && test -x /usr/bin/lablink-gui && test -f 
 pass "install .deb" "$(basename "$deb") via apt; '$(head -1 <<<"$v")'; binaries, user unit, desktop entry, icon, completion, copyright in place"
 
 # ---- GUI before setup: the wizard -------------------------------------------------
-as_tester 'Xvfb :99 -screen 0 1280x860x24 >/tmp/xvfb.log 2>&1 &'
-sleep 1
+as_tester 'Xvfb :99 -noreset -screen 0 1280x860x24 >/tmp/xvfb.log 2>&1 &'
+wait_for 30 'DISPLAY=:99 xdotool getmouselocation' || fail "virtual screen" "Xvfb does not answer"
 as_tester 'DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 nohup lablink-gui >/tmp/gui1.log 2>&1 &'
 sleep 5
 as_tester 'pgrep -x lablink-gui' >/dev/null || fail "GUI first run" "lablink-gui exited: $(out_of 'cat /tmp/gui1.log')"
@@ -369,7 +369,7 @@ as_tester 'DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 nohup lablink-gui >/tmp/gui3.log 
 sleep 6
 as_tester 'pgrep -x lablink-gui' >/dev/null || fail "GUI sites" "exited"
 shot gui-3-site-alpha
-click "${SEL_X:-150}" "${SEL_Y:-14}" 2      # site selector
+click "${SEL_X:-112}" "${SEL_Y:-92}" 2      # site selector
 shot gui-4-site-selector
 x 'xdotool key Escape'; sleep 1
 as_tester 'pgrep -x lablink-gui' >/dev/null || fail "GUI sites" "crashed"
@@ -432,57 +432,52 @@ pass "remove .deb" "apt remove: binaries gone, daemon stopped; configuration and
 fi
 
 # ---- GUI only: a second fresh user does everything from the GUI ------------------------
-# A fresh robot from its image: its original host keys keep the dialog
-# layout (and so the click coordinates below) identical on every run.
-# The first user's machine is done: only the gateway and the robot remain on
-# network A, so the robot is the second row of the Discovered list.
+# Controls are used by their accessible names (tests/cleanroom/gui.py). What a
+# step did is read from the command line, never from the screen alone.
 docker rm -f "$robotA" "$desk" >/dev/null
 docker run -d --name "$robotA" --hostname robot-bench --network "$netA" --ip "$preA.20" lablink-cr-robot >/dev/null
 start_desktop "$desk2" lab-desktop-2 "$netA" "$preA.11"
 docker cp "$deb" "$desk2:$xfer/lablink.deb"
 docker exec "$desk2" bash -c "apt-retry $xfer/lablink.deb $term_app" > "$out/apt-install-2.log" 2>&1 \
     || fail "GUI-only: install" "apt failed"
+# Only now, so that nothing the package needs is there because of the test.
+docker exec "$desk2" bash -c "apt-retry --no-install-recommends python3-gi gir1.2-atspi-2.0 at-spi2-core libglib2.0-bin" >> "$out/apt-install-2.log" 2>&1 \
+    || fail "GUI-only: install" "apt failed"
 pass "GUI-only: fresh user" "second container, .deb + $term_app installed, no config"
+docker cp scripts/gui-tour.py "$desk2:$xfer/gui-tour.py"; docker cp Cargo.toml "$desk2:/var/Cargo.toml"; docker cp tests/cleanroom/gui.py "$desk2:$xfer/gui.py"
+gui() { x "$(printf '%q ' python3 "$xfer/gui.py" "$@")" > "$out/gui-step.log" 2>&1 || { shot gui-b-stuck; fail "GUI-only: ${1}" "$(tail -c 700 "$out/gui-step.log" | tr '\n' ' ')"; }; }
 typein() { x "xdotool type --delay 40 '$1'"; }
-as_tester 'Xvfb :99 -screen 0 1280x860x24 >/tmp/xvfb.log 2>&1 &'
-sleep 1
+as_tester 'Xvfb :99 -noreset -screen 0 1280x860x24 >/tmp/xvfb.log 2>&1 &'
+wait_for 30 'DISPLAY=:99 xdotool getmouselocation' || fail "virtual screen" "Xvfb does not answer"
 as_tester "ping -c 1 -W 1 $preA.1 >/dev/null 2>&1 || true"
-x 'LIBGL_ALWAYS_SOFTWARE=1 nohup lablink-gui >/tmp/gui.log 2>&1 &'
-sleep 5
-x 'xdotool windowfocus --sync $(xdotool search --name LabLink | head -1)'
-click 311 246                      # site name field
-typein 'Site Gamma'
+gui start
+gui "click=Get started" "click=Name of this place" "type=Site Gamma"
 shot gui-b0-welcome
-click 78 414                       # Start
-click 21 231; click 286 231        # use the network, allow active scan
+gui "click=$subA#1" "click=Also ping its 254 addresses, to find quiet devices"
 shot gui-b1-networks
-click 110 321                      # Continue
-click 145 339 10                   # Set up LabLink
+[ "$(code_of 'test -e ~/.config/lablink/config.yaml')" -ne 0 ] || fail "GUI-only: wizard" "written before the person continued"
+gui "click=Find devices" "see=Devices found@90"
 shot gui-b2-setup-done
 as_tester 'systemctl --user is-active lablinkd' >/dev/null || fail "GUI-only: wizard" "daemon not running after the wizard"
 grep -q "active_scan: true" <(out_of 'cat ~/.config/lablink/config.yaml') || fail "GUI-only: wizard" "network not allowed"
 grep -q "name: Site Gamma" <(out_of 'cat ~/.config/lablink/config.yaml') || fail "GUI-only: wizard" "site not named"
 pass "GUI-only: wizard" "site name typed, network ticked (nothing preselected) -> service started, config written"
-click 77 527 15                    # Discover now (result page)
-click 122 136 2                    # Show the new hosts
+gui "click=Skip setup" "key=ctrl+2" "see=$preA.20@60"
 shot gui-b3-discovered
 dev="device-${preA//./-}-20"         # name LabLink suggests for the robot's address
 hostfps=$(docker exec "$robotA" bash -c 'for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done' | awk '{print $2}' | sort)
-click 1000 319 2                   # Connect securely... (robot, second row)
-click 266 481; typein robot        # Username
-click 169 578 6                    # Continue -> identity page
+gui "near=$preA.20|Connect" "see=Connect a device" "click=SSH username" "type=robot" "click=Continue" "see=SHA256:"
 shot gui-b4-identity
 grep -q '"identity": "verified"' <<<"$(status_json "$dev")" && fail "GUI-only: identity" "verified before confirmation"
-click 133 628                      # I compared the fingerprints
-click 238 668 4                    # Confirm identity and continue
-grep -q '"identity": "verified"' <<<"$(status_json "$dev")" || fail "GUI-only: identity" "not verified after confirmation (gui-b4-identity.png)"
+gui "click=I compared every fingerprint above with the device itself." "click=Trust this device" "see=Set up your login"
+# The pin is there at once; the status follows with the daemon's next look.
+wait_for 10 "lablink status $dev --json | grep -q '\"identity\": \"verified\"'" || fail "GUI-only: identity" "not verified after confirmation (gui-b4-identity.png)"
 pinned=$(out_of "lablink inspect $dev" | awk '/pinned key/{print $4}' | sort)
 [ -n "$pinned" ] && [ "$pinned" = "$hostfps" ] || fail "GUI-only: identity" "pinned keys differ from the robot's host keys"
 pass "GUI-only: identity" "fingerprints shown, unverified until the explicit confirmation, pins match the robot's host keys"
 shot gui-b5-key
 as_tester 'ls ~/.ssh/lablink-key-* 2>/dev/null' && fail "GUI-only: key" "key exists before consent"
-click 133 485                      # consent to create a new key
-click 238 552 1                    # Open authentication terminal
+gui "click=Create a new key" "click=Create the key. The terminal asks for an optional passphrase." "click=Open terminal"
 wait_for 20 "DISPLAY=:99 xdotool search --onlyvisible --class $term_app" \
     || { shot gui-b6-noterm; fail "GUI-only: SSH setup" "no terminal opened (gui-b6-noterm.png)"; }
 sleep 2                            # let ssh-keygen reach its passphrase prompt
@@ -543,12 +538,10 @@ else
     pass "GUI-only: agent" "key unlocked with ssh-add, SSH_AUTH_SOCK set in the user manager: running daemon $before; after restarting lablinkd: GREEN"
 fi
 sleep 3
-x 'xdotool windowfocus --sync $(xdotool search --name LabLink | head -1)'
-click 266 383; typein 'Bench robot'
-click 177 419 3                    # Save device
+gui "see=The login works" "click=Name#1" "type=Bench robot" "click=Save device" "see=Bench robot is connected"
 shot gui-b7-done
 grep -q '"label": "Bench robot"' <<<"$(status_json "$dev")" || fail "GUI-only: name" "label not saved (gui-b7-done.png)"
-click 156 388 2                    # Done
+gui "click=Done" "key=ctrl+1" "see=Open Bench robot"
 shot gui-b8-managed
 pass "GUI-only: name" "friendly name saved; device GREEN, ssh ok, identity verified"
 x 'pkill -x lablink-gui' || true

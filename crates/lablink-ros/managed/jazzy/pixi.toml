@@ -1,0 +1,39 @@
+# The ROS 2 environment LabLink manages on macOS. Everything in it is pinned
+# by pixi.lock (URL and SHA-256 of each package). Renew both with
+# scripts/lock-ros-env.sh; docs/MACOS_ROS.md says why each package is here.
+[workspace]
+name = "lablink-ros-jazzy"
+channels = ["https://prefix.dev/robostack-jazzy", "https://prefix.dev/conda-forge"]
+channel-priority = "strict"
+platforms = [{ name = "mac", subdir = "osx-arm64", macos = "14.0" }]
+
+[dependencies]
+ros-jazzy-ros2cli-common-extensions = "*"
+ros-jazzy-rclpy = "*"
+ros-jazzy-rclcpp = "*"
+ros-jazzy-rmw-cyclonedds-cpp = "*"
+ros-jazzy-rmw-fastrtps-cpp = "*"
+ros-jazzy-sros2 = "*"
+ros-jazzy-common-interfaces = "*"
+ros-jazzy-tf2-msgs = "*"
+ros-jazzy-nav2-msgs = "*"
+ros-jazzy-vision-msgs = "*"
+ros-jazzy-rosbag2-storage-mcap = "*"
+ros-jazzy-rosbag2-storage-default-plugins = "*"
+ros-jazzy-ros2bag = "*"
+# ROS security makes the relay's keys. Newer versions refuse how SROS 2 asks.
+cryptography = "45.*"
+
+# Only for message packages of your own (lablink ros env build).
+[feature.build.dependencies]
+ros-jazzy-rosidl-default-generators = "*"
+ros-jazzy-rosidl-generator-dds-idl = "*"
+ros-jazzy-ament-cmake = "*"
+colcon-common-extensions = "*"
+cmake = "<4"
+ninja = "*"
+cxx-compiler = "*"
+
+[environments]
+default = { solve-group = "ros" }
+build = { features = ["build"], solve-group = "ros" }

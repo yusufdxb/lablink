@@ -5,13 +5,19 @@
 //! message layouts used here are stable kernel ABI, the parser is covered by
 //! byte-level tests, and it avoids pulling a fast-moving dependency tree into
 //! a daemon whose main requirement is being small and predictable.
+//!
+//! The types and the `snapshot`/`Monitor` interface are shared with macOS,
+//! whose implementation is in `macos.rs`.
+#![cfg_attr(target_os = "macos", allow(dead_code))]
 
 use ipnet::IpNet;
+#[cfg(not(target_os = "macos"))]
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(target_os = "linux")]
 use std::os::fd::FromRawFd;
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
@@ -126,6 +132,8 @@ pub enum NetEvent {
         up: bool,
         deleted: bool,
     },
+    /// The default route changed (reported on macOS only).
+    DefaultRoute,
     /// The kernel dropped notifications (ENOBUFS): consumers must re-dump.
     Overrun,
 }
@@ -368,9 +376,12 @@ fn to_events(msgs: Vec<Msg>) -> Vec<NetEvent> {
 
 // ---------------------------------------------------------------- sockets --
 
+#[cfg(target_os = "macos")]
+pub use crate::macos::{snapshot, Monitor};
+
 /// rtnetlink exists only on Linux; elsewhere callers fall back to periodic
 /// discovery without a network snapshot.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn open_socket(_groups: u32, _nonblocking: bool) -> io::Result<OwnedFd> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -409,6 +420,7 @@ fn open_socket(groups: u32, nonblocking: bool) -> io::Result<OwnedFd> {
     Ok(owned)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn recv(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
     // SAFETY: buf is valid for writes of buf.len() bytes.
     let n = unsafe { libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
@@ -419,6 +431,7 @@ fn recv(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn send_dump(fd: RawFd, ty: u16, seq: u32, family_header_len: usize) -> io::Result<()> {
     let len = 16 + family_header_len;
     let mut m = vec![0u8; len];
@@ -435,6 +448,7 @@ fn send_dump(fd: RawFd, ty: u16, seq: u32, family_header_len: usize) -> io::Resu
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn dump(fd: RawFd, ty: u16, seq: u32, hdr_len: usize) -> io::Result<Vec<Msg>> {
     send_dump(fd, ty, seq, hdr_len)?;
     let mut out = Vec::new();
@@ -452,6 +466,7 @@ fn dump(fd: RawFd, ty: u16, seq: u32, hdr_len: usize) -> io::Result<Vec<Msg>> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Dump links, addresses and neighbors (blocking; call from a worker thread).
 pub fn snapshot() -> io::Result<Snapshot> {
     let fd = open_socket(0, false)?;
@@ -501,6 +516,7 @@ pub fn snapshot() -> io::Result<Snapshot> {
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Event-driven rtnetlink monitor. Owns one netlink socket registered with
 /// the Tokio reactor; idle cost is zero (no timers, no polling).
 pub struct Monitor {
@@ -508,6 +524,7 @@ pub struct Monitor {
     buf: Vec<u8>,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Monitor {
     /// Subscribe to link, IPv4/IPv6 address and neighbor notifications.
     pub fn new() -> io::Result<Self> {

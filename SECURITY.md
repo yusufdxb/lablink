@@ -97,6 +97,13 @@ any of them is a vulnerability.
   another UID. The only traffic it receives from the network unsolicited is
   mDNS (UDP 5353, passive browsing; it announces nothing; `daemon.mdns:
   false` turns it off). It opens no TCP listener.
+- **ROS commands: held back by the relay, not by DDS.** A ROS relay through
+  SSH needs your permission, which ends, and sends nothing to the robot except
+  topics you name with `--send`; its end on this computer takes part only with
+  keys your account can read. On native DDS LabLink limits nothing: anybody who
+  can send UDP to the robot can command it. LabLink says for each connection
+  which of the two holds, and while topics are named it never uses DDS, not even
+  as a fallback ([docs/ROS.md](docs/ROS.md#who-can-command-a-robot)).
 - **No privileges.** The daemon runs as you, as a systemd user service with
   `NoNewPrivileges=yes`. ICMP uses unprivileged datagram sockets. The package
   installs no setuid files and its maintainer scripts start nothing.

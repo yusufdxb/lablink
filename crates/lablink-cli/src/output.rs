@@ -433,7 +433,7 @@ fn counts(s: &SiteStatus) -> String {
     if c.total == 0 {
         return "0".into();
     }
-    if s.state == SiteState::Away {
+    if s.state == SiteState::Away && c.gray == c.total {
         return format!("{} (not checked)", c.total);
     }
     let mut parts = Vec::new();
@@ -568,11 +568,80 @@ pub fn site_detail(r: &SitesReport) -> String {
     o
 }
 
+/// `lablink status`: every tailnet with all its machines.
+pub fn tailnets_section(nets: &[TailnetStatus]) -> String {
+    let mut o = String::new();
+    for t in nets {
+        let word = match t.state {
+            TailnetState::Connected => paint(Color::Green, t.state.as_str()),
+            TailnetState::Unknown => t.state.as_str().to_string(),
+            _ => paint(Color::Red, t.state.as_str()),
+        };
+        o.push_str(&format!("\nTailnet {}  {word}", t.name));
+        if let (Some(n), Some(ip)) = (&t.self_name, &t.self_ip) {
+            o.push_str(&format!("  (this computer: {n}, {ip})"));
+        }
+        o.push('\n');
+        if let Some(e) = &t.error {
+            o.push_str(&format!("  {}; machines as last seen\n", printable(e)));
+        }
+        if t.peers.is_empty() {
+            o.push_str("  no other machines\n");
+            continue;
+        }
+        let rows: Vec<Vec<String>> = t
+            .peers
+            .iter()
+            .map(|p| {
+                vec![
+                    p.name.clone(),
+                    p.ip.clone(),
+                    match p.online {
+                        Some(true) => "ONLINE",
+                        Some(false) => "OFFLINE",
+                        None => "UNKNOWN",
+                    }
+                    .into(),
+                    p.status.as_ref().map_or("-", ssh_word).into(),
+                    p.status
+                        .as_ref()
+                        .filter(|s| s.ssh_port != PortState::Disabled)
+                        .map_or("-", |s| identity_word(s.identity))
+                        .into(),
+                    match p.last_seen_ms {
+                        Some(0) => "now".into(),
+                        Some(ms) => format_age(ms),
+                        None => "never".into(),
+                    },
+                    p.device.clone().unwrap_or_else(|| "-".into()),
+                ]
+            })
+            .collect();
+        o.push_str(&table(
+            &[
+                "MACHINE",
+                "IP",
+                "ONLINE",
+                "SSH",
+                "IDENTITY",
+                "LAST SEEN",
+                "USE AS",
+            ],
+            &rows,
+        ));
+    }
+    o
+}
+
 /// Line above `lablink status` naming the scope (only with several sites).
 pub fn scope_header(r: &StatusReport, site: Option<&str>, all: bool) -> String {
     if r.sites.len() <= 1 && site.is_none() && !all {
         // One site: say so only when it is away (nothing is checked then).
         return match r.sites.first() {
+            Some(s) if s.state == SiteState::Away && s.devices.gray < s.devices.total => format!(
+                "{} is AWAY. Devices with remote access are checked over their tailnet.\n\n",
+                s.name
+            ),
             Some(s) if s.state == SiteState::Away => format!(
                 "{} is AWAY: LabLink does not recognize this place, so its {} device(s) are not checked.\n`lablink status --all` lists them; `lablink site use {}` if you are there.\n",
                 s.name, s.devices.total, s.id
@@ -594,6 +663,9 @@ pub fn scope_header(r: &StatusReport, site: Option<&str>, all: bool) -> String {
         .iter()
         .filter(|s| s.state != SiteState::Away)
         .collect();
+    if here.is_empty() && r.devices.iter().any(|d| d.in_reach()) {
+        return "No active site: LabLink does not recognize this place. Devices with remote access are checked over their tailnet.\n\n".into();
+    }
     if here.is_empty() {
         return "No active site: LabLink does not recognize this place, so no device is checked.\n`lablink sites` shows every site; `lablink site use <id>` if you are at one.\n".into();
     }

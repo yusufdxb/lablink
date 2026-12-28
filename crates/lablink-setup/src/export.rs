@@ -462,6 +462,7 @@ mod tests {
                 interface: None,
                 network_name: None,
                 via: None,
+                tailnet: None,
                 monitoring: true,
                 reasons: vec![],
                 services: vec![],

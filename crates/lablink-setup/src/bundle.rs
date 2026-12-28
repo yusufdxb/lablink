@@ -135,13 +135,19 @@ impl Redactor {
         out
     }
 
-    /// `/home/<name>` (any user, e.g. a remote home in command output).
+    /// `/home/<name>` and `/Users/<name>` (any user, e.g. a remote home in
+    /// command output).
     fn home_dirs(&mut self, s: &str) -> String {
+        let s = self.homes_in(s, "/home/");
+        self.homes_in(&s, "/Users/")
+    }
+
+    fn homes_in(&mut self, s: &str, homes: &str) -> String {
         let mut out = String::with_capacity(s.len());
         let mut rest = s;
-        while let Some(i) = rest.find("/home/") {
-            out.push_str(&rest[..i + 6]);
-            let tail = &rest[i + 6..];
+        while let Some(i) = rest.find(homes) {
+            out.push_str(&rest[..i + homes.len()]);
+            let tail = &rest[i + homes.len()..];
             let end = tail
                 .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
                 .unwrap_or(tail.len());
@@ -633,6 +639,13 @@ fn register(r: &mut Redactor, c: &Collected) {
                 if let Some(h) = &d.ssh_host {
                     r.add_ci(h, "host");
                 }
+                if let Some(t) = d.remote.as_ref().and_then(|x| x.tailscale.as_ref()) {
+                    r.add_ci(&t.address, "host");
+                    r.add_ci(&t.tailnet, "tailnet");
+                    if let Some(n) = &t.node_id {
+                        r.add(n, "node");
+                    }
+                }
             }
         }
     }
@@ -702,6 +715,10 @@ fn config_for_bundle(cfg: &Config) -> String {
     for s in &mut c.sites {
         for d in &mut s.devices {
             d.notes = None;
+            d.remote = None;
+            if d.identity_file.is_some() {
+                d.identity_file = Some("/removed".into());
+            }
             for svc in &mut d.services {
                 svc.command = "<command removed>".into();
             }
@@ -903,6 +920,7 @@ pub fn collect(opts: &BundleOptions) -> Collected {
                 .map(|c| c.availability_by_id())
                 .unwrap_or_default(),
             expect: vec![],
+            untyped: None,
         };
         match lablink_doctor::run(&client, &checks, &o) {
             Ok(rep) => serde_json::to_string_pretty(&rep).unwrap_or_default(),
@@ -990,6 +1008,12 @@ pub fn create(opts: &BundleOptions) -> Result<Bundle, String> {
     let st = lablink_core::program::command("tar")
         .map_err(|e| format!("cannot run tar: {e}"))?
         .args(["--owner=0", "--group=0", "--numeric-owner"])
+        // bsdtar would add `._` files and extended attributes of this Mac.
+        .args(if cfg!(target_os = "macos") {
+            &["--no-mac-metadata", "--no-xattrs"][..]
+        } else {
+            &[]
+        })
         .arg("-czf")
         .arg(&staged)
         .arg("-C")
@@ -1322,7 +1346,15 @@ ssh: erin@10.77.0.42: Permission denied (publickey)\n".into();
         assert!(headers.status.success());
         let headers = String::from_utf8(headers.stdout).unwrap();
         for row in headers.lines() {
-            assert_eq!(row.split_whitespace().nth(1), Some("0/0"), "{row}");
+            // GNU tar lists `uid/gid`; macOS's bsdtar has a link count
+            // first and then uid and gid as two columns.
+            let mut columns = row.split_whitespace().skip(1);
+            if cfg!(target_os = "macos") {
+                let ids: Vec<_> = columns.skip(1).take(2).collect();
+                assert_eq!(ids, ["0", "0"], "{row}");
+            } else {
+                assert_eq!(columns.next(), Some("0/0"), "{row}");
+            }
         }
         let x = dir.path().join("x");
         std::fs::create_dir(&x).unwrap();
@@ -1357,5 +1389,17 @@ ssh: erin@10.77.0.42: Permission denied (publickey)\n".into();
             })
             .collect();
         assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn tailnet_places_key_paths_and_mac_homes_are_not_in_a_bundle() {
+        let yaml = "sites:\n  - id: a\n    name: A\n    devices:\n      - name: box\n        host_key_fingerprints: [\"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU\"]\n        identity_file: /Volumes/keys/erin_key\n        remote:\n          tailscale:\n            address: box.tail1234.ts.net\n            tailnet: tail1234.ts.net\n            node_id: nSECRETNODE1\n";
+        let cfg = Config::parse(yaml, "test").unwrap();
+        let text = config_for_bundle(&cfg);
+        for leak in ["erin_key", "tail1234", "nSECRETNODE1"] {
+            assert!(!text.contains(leak), "{leak} in {text}");
+        }
+        let mut r = Redactor::new(None);
+        assert!(!r.home_dirs("open /Users/erin/.ssh/id").contains("erin"));
     }
 }

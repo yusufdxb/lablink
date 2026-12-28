@@ -36,13 +36,20 @@ Impact: unintended bytes can be published with a successful transfer result. The
 
 Hashing or checking again narrows one window while creating another. Persistent substitutions detected before publication do not prove last-window containment. Retain the restriction against unsafe remote rename and file replacement.
 
-### Retained remote staging
+### Removal of remote staging (changed in 0.4.6)
 
-Remote cleanup deliberately issues no REMOVE requests. Success leaves an additional hardlink to the published inode; cancellation and failure can leave partial or complete unpublished data. The extra successful link keeps file blocks alive if the destination name is later deleted. Failed stages consume disk until manually inspected and safely removed by the owner/administrator.
+Until 0.4.5 nothing was ever removed on the server, because SFTP's REMOVE takes only a pathname and cannot be made conditional on the object that was checked. The price was a hidden second name after every upload, which kept the file's space in use after the file was deleted, and partial files after interrupted ones. The owner decided on 2026-12-28 that uploads have to clean up.
 
-REMOVE takes only a pathname. Checking attributes, a UUID, a prefix or a content hash before REMOVE cannot make deletion conditional on the object that was checked. Automatic cleanup could delete a substituted unrelated entry. No available client-only operation proves safe unlink against hostile writers. Do not automatically delete existing staging evidence or scan reserved names for collection.
+LabLink now sends REMOVE for a staging file under these conditions, all of them:
 
-Stage diagnostics are bounded and held in memory. Creation candidates are recorded before OPEN, so lost replies retain an explicit creation-unconfirmed diagnostic. Candidates can be absent or unrelated, and are never counted as acknowledged creations. Process termination can still leave unknown stages. Even a known diagnostic path is not deletion authorization. Retention is a deliberate safety limitation, not successful garbage collection.
+- This computer has a record of it, written before OPEN. In a running transfer that is the connection's own list, later a file in `files-uploads` (mode 0600 in a 0700 directory). A name, prefix or UUID is never enough, and no directory is searched. Files of older versions have no record and are not touched.
+- OPEN with EXCLUDE was not refused by the server. If it was, whatever has the name is not ours and is forgotten.
+- The path has no symlink in it and leads to a regular file that still has the owner, group and permissions the server reported right after creation and is not larger than the upload. If the creation was never confirmed, the file must be empty. If publication was requested, a file that shows the same attributes as the destination also counts, because the two names are the same file then and the other one stays.
+- If the upload was acknowledged as complete, the file under its real name is still there. Otherwise this may be the only copy, and it is kept. The device is asked to write the new name to its disk (fsync) before the temporary one is removed.
+- No check of the transfer ever found another content or another object at the path. Such a file is kept and never tried again.
+- The device is the verified one, and the record is of the same device and account. The record of a running upload is locked, so another LabLink window leaves it alone.
+
+What remains: somebody with the same account on the server can put another file at the random name between the check and REMOVE, with the same attributes. LabLink then deletes that file. The same holds for a later cleanup and a file of equal or smaller size. Such a writer can delete the file themselves, so this gives them nothing. Tests: `finished_uploads_leave_only_the_files_themselves`, `an_upload_cut_off_is_cleaned_up_later`, `a_record_never_deletes_what_somebody_else_put_there`, `the_only_copy_of_a_finished_upload_is_never_removed`, `remote_staging_collision_and_substitution_never_authorize_cleanup`, `same_metadata_remote_staging_substitution_is_refused`.
 
 ### Publication and cancellation ambiguity
 
@@ -74,6 +81,6 @@ These risks are source-derived gaps, not reproduced exploit claims unless a dedi
 
 ## Practical controls to retain
 
-Files requires verified, unambiguous pinned identity and compatible daemon/Files protocol; a fresh SSH connection; periodic and per-boundary latched trust checks; exclusive random staging; regular-file restrictions; bounded chunks/trees/messages; byte and metadata verification; no-overwrite publication; explicit conflict decisions; refusal of file replacement; refusal of remote rename; conservative stage retention; and explicit publication uncertainty.
+Files requires verified, unambiguous pinned identity and compatible daemon/Files protocol; a fresh SSH connection; periodic and per-boundary latched trust checks; exclusive random staging; regular-file restrictions; bounded chunks/trees/messages; byte and metadata verification; no-overwrite publication; explicit conflict decisions; refusal of file replacement; refusal of remote rename; removal of staging files only with a record and an unchanged identity; and explicit publication uncertainty.
 
 Narrow fixes can improve diagnostics and input sanitization without changing these restrictions. They do not resolve the demonstrated remote source or publication races. Dependency advisory checks and release qualification remain separate gates; source-level Files review alone is insufficient for public release approval.

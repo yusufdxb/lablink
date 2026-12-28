@@ -53,6 +53,58 @@ pub struct CheckResult {
     pub label: String,
     pub status: CheckStatus,
     pub detail: String,
+    /// Tells the two kinds of `skip` apart. Set: the check could not run
+    /// (device not found, no SSH session), so nothing is known. Not set: there
+    /// is nothing to check (no temperature sensor, a device without SSH).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_checked: bool,
+}
+
+/// How many checks ended how. Every check is in exactly one of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub passed: usize,
+    pub warnings: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub not_checked: usize,
+}
+impl Tally {
+    pub fn of<'a>(checks: impl IntoIterator<Item = &'a CheckResult>) -> Self {
+        let mut t = Self::default();
+        for c in checks {
+            *match (c.status, c.not_checked) {
+                (CheckStatus::Ok, _) => &mut t.passed,
+                (CheckStatus::Warn, _) => &mut t.warnings,
+                (CheckStatus::Fail, _) => &mut t.failed,
+                (CheckStatus::Skip, false) => &mut t.skipped,
+                (CheckStatus::Skip, true) => &mut t.not_checked,
+            } += 1;
+        }
+        t
+    }
+}
+impl std::fmt::Display for Tally {
+    /// "3 passed, 1 not checked": only what there is.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let warnings = if self.warnings == 1 {
+            "warning"
+        } else {
+            "warnings"
+        };
+        let parts: Vec<_> = [
+            (self.passed, "passed"),
+            (self.warnings, warnings),
+            (self.failed, "failed"),
+            (self.skipped, "skipped"),
+            (self.not_checked, "not checked"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, word)| format!("{n} {word}"))
+        .collect();
+        f.write_str(&parts.join(", "))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +381,15 @@ fn result(i: &Item, status: CheckStatus, detail: impl Into<String>) -> CheckResu
         label: i.label.clone(),
         status,
         detail: detail.into(),
+        not_checked: false,
+    }
+}
+
+/// A check that could not run: whether all is well there is not known.
+fn not_checked(i: &Item, detail: impl Into<String>) -> CheckResult {
+    CheckResult {
+        not_checked: true,
+        ..result(i, CheckStatus::Skip, detail)
     }
 }
 
@@ -337,10 +398,7 @@ pub fn finish(items: &[Item], outcome: Outcome) -> (Color, Vec<CheckResult>) {
     match outcome {
         Outcome::NotLocated(d) => (
             Color::Gray,
-            items
-                .iter()
-                .map(|i| result(i, CheckStatus::Skip, d.clone()))
-                .collect(),
+            items.iter().map(|i| not_checked(i, d.clone())).collect(),
         ),
         Outcome::Mismatch(d) | Outcome::SessionFailed(d) | Outcome::Unreachable(d) => {
             let out: Vec<CheckResult> = items
@@ -350,7 +408,7 @@ pub fn finish(items: &[Item], outcome: Outcome) -> (Color, Vec<CheckResult>) {
                     if n == 0 {
                         result(i, CheckStatus::Fail, d.clone())
                     } else {
-                        result(i, CheckStatus::Skip, "no SSH session")
+                        not_checked(i, "no SSH session")
                     }
                 })
                 .collect();
@@ -361,6 +419,10 @@ pub fn finish(items: &[Item], outcome: Outcome) -> (Color, Vec<CheckResult>) {
                 .iter()
                 .enumerate()
                 .map(|(idx, i)| match (&i.spec, &i.immediate) {
+                    // The daemon has not looked at the device yet.
+                    (_, Some((CheckStatus::Skip, d))) if i.kind == "network" => {
+                        not_checked(i, d.clone())
+                    }
                     (_, Some((st, d))) => result(i, *st, d.clone()),
                     (None, None) => result(i, CheckStatus::Ok, identity.clone()),
                     (Some(spec), None) => {
@@ -392,6 +454,9 @@ pub struct Options {
     /// Devices that must be up now (`--expect`): their availability is
     /// `always` for this run. Names or `site/name`.
     pub expect: Vec<String>,
+    /// The checks of a device that has neither checks nor a type. Without it
+    /// only its SSH login is looked at.
+    pub untyped: Option<lablink_core::profile::Profile>,
 }
 
 #[derive(Debug)]
@@ -440,7 +505,10 @@ pub fn run(
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(id))
             .map(|(_, v)| v.clone())
-            .or_else(|| ds.and_then(|d| d.profile).map(|p| p.default_checks()))
+            .or_else(|| {
+                let known = ds.and_then(|d| d.profile);
+                known.or(opts.untyped).map(|p| p.default_checks())
+            })
             .unwrap_or_default()
     };
     if !opts.devices.is_empty() {
@@ -527,6 +595,7 @@ pub fn run(
                                 label: "SSH".into(),
                                 status: CheckStatus::Fail,
                                 detail: "internal error".into(),
+                                not_checked: false,
                             }],
                             duration_ms: 0,
                         },
@@ -586,6 +655,7 @@ fn off_report(mut d: DeviceReport, why: &str) -> DeviceReport {
     d.expected_off = true;
     for (n, c) in d.checks.iter_mut().enumerate() {
         c.status = CheckStatus::Skip;
+        c.not_checked = true;
         c.detail = if n == 0 {
             format!("{OFF_LABEL}: {why}")
         } else {
@@ -642,7 +712,7 @@ fn check_device(
     let started = Instant::now();
     let name = ds.map_or(id, |d| d.name.as_str()).to_string();
     let site = ds.map(|d| d.site.clone()).unwrap_or_default();
-    let away = ds.is_some_and(|d| d.site_state == lablink_core::site::SiteState::Away);
+    let away = ds.is_some_and(|d| !d.in_reach());
     let ssh_enabled = ds.is_none_or(|d| d.ssh_port != PortState::Disabled);
     let own_ip = ds.and_then(|d| d.ip.clone());
     let via = ds.and_then(|d| d.via.clone());
@@ -844,6 +914,149 @@ fn session(
     Outcome::SessionFailed(format!("{who}{why}"))
 }
 
+/// Why [`run_pinned_script`] did not return the script's output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteError {
+    /// The device's host key does not match its pinned identity (security stop).
+    Mismatch(String),
+    /// No registered device has this name.
+    Unknown(String),
+    /// The device is not located or unreachable.
+    NotLocated(String),
+    /// The session did not finish within its time limit.
+    TimedOut(String),
+    /// The host key is not pinned, so no automated session is started.
+    NotPinned(String),
+    /// The session failed or timed out.
+    Failed(String),
+}
+
+impl std::fmt::Display for RemoteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RemoteError::Mismatch(m)
+            | RemoteError::Unknown(m)
+            | RemoteError::TimedOut(m)
+            | RemoteError::NotLocated(m)
+            | RemoteError::NotPinned(m)
+            | RemoteError::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+/// The program and arguments of a pinned, batch-mode session that runs
+/// `script`: through the daemon's `Resolve` (which refuses identity
+/// mismatches) and only with a pinned host key, never trust-on-first-use.
+fn pinned_command(
+    client: &Client,
+    device: &str,
+    script: &str,
+) -> Result<(String, Vec<String>), RemoteError> {
+    let r: ResolveResult = match client.call_typed(&Request::Resolve {
+        device: device.to_string(),
+        batch: true,
+    }) {
+        Ok(r) => r,
+        Err(ClientError::Api(a)) => {
+            return Err(match a.code {
+                ErrorCode::IdentityMismatch => RemoteError::Mismatch(mismatch_text("")),
+                ErrorCode::DeviceNotFound => RemoteError::Unknown(a.message),
+                ErrorCode::Unreachable => RemoteError::NotLocated(a.message),
+                _ => RemoteError::Failed(a.message),
+            })
+        }
+        Err(e) => return Err(RemoteError::Failed(e.to_string())),
+    };
+    let t = match Target::from_resolve(&r) {
+        Ok(t) => t,
+        Err(_) if r.identity == lablink_core::model::IdentityState::Mismatch => {
+            return Err(RemoteError::Mismatch(mismatch_text("")));
+        }
+        Err(e) => return Err(RemoteError::Failed(e)),
+    };
+    if r.host_key_alias.is_none() {
+        return Err(RemoteError::NotPinned(format!(
+            "host key not pinned: check the fingerprint and run `lablink trust {}` first",
+            r.name
+        )));
+    }
+    let args = build_args(
+        &t,
+        &Mode::Exec {
+            command: format!("sh -c {}", shell_quote(script)),
+            batch: true,
+        },
+        &lablink_ssh::automated_session_args(),
+    );
+    Ok((t.binary.clone(), args))
+}
+
+/// Like [`run_pinned_script`], for a session whose stdin and stdout the
+/// caller connects itself.
+pub fn pinned_stream_command(
+    client: &Client,
+    device: &str,
+    script: &str,
+) -> Result<(String, Vec<String>), RemoteError> {
+    let (bin, mut args) = pinned_command(client, device, script)?;
+    lablink_ssh::forward_stdin(&mut args);
+    Ok((bin, args))
+}
+
+/// Run a fixed, read-only `sh` script on a registered device through the
+/// same path as the doctor: the daemon's `Resolve` (which refuses identity
+/// mismatches), a pinned host key (required: never trust-on-first-use),
+/// batch mode and an overall `timeout`. Returns stdout. The script must be
+/// built only from fixed templates and validated, shell-quoted parameters.
+pub fn run_pinned_script(
+    client: &Client,
+    device: &str,
+    script: &str,
+    timeout: Duration,
+) -> Result<String, RemoteError> {
+    let (binary, mut args) = pinned_command(client, device, script)?;
+    // Says whether the login succeeded: a script that may have run is never
+    // run again.
+    args.splice(0..0, ["-o".to_string(), "LogLevel=VERBOSE".into()]);
+    let mut tries = 0;
+    let out = loop {
+        let out = run_captured(&binary, &args, timeout, OutputMode::Capture, true)
+            .map_err(|e| RemoteError::Failed(format!("cannot run {binary}: {e}")))?;
+        tries += 1;
+        let again = tries < 5
+            && out.exit_code == Some(255)
+            && out.stdout.is_empty()
+            && lablink_ssh::dropped_before_login(&String::from_utf8_lossy(&out.stderr));
+        if !again {
+            break out;
+        }
+        std::thread::sleep(lablink_ssh::next_try(tries));
+    };
+    if out.timed_out {
+        return Err(RemoteError::TimedOut(format!(
+            "timed out after {}s",
+            timeout.as_secs()
+        )));
+    }
+    if out.exit_code == Some(255) {
+        return Err(RemoteError::Failed(
+            classify_ssh_failure(&without_verbose(&String::from_utf8_lossy(&out.stderr)))
+                .describe(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// ssh's stderr without the lines `LogLevel=VERBOSE` adds.
+fn without_verbose(stderr: &str) -> String {
+    const ADDED: [&str; 3] = ["Authenticated to ", "Transferred: ", "Bytes per second: "];
+    stderr
+        .lines()
+        .filter(|l| !ADDED.iter().any(|a| l.starts_with(a)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The reachability check of a network-only device, from the daemon's state.
 pub fn network_item(d: &DeviceStatus) -> Item {
     use lablink_core::model::NetworkState as N;
@@ -953,6 +1166,7 @@ pub fn human_text(c: &CheckResult) -> String {
             _ if c.detail.is_empty() => "OK".into(),
             _ => c.detail.clone(),
         },
+        _ if c.not_checked => format!("NOT CHECKED {}", c.detail),
         st => format!("{} {}", st.word(), c.detail).trim_end().to_string(),
     })
 }
@@ -1144,6 +1358,8 @@ mod tests {
         // skip alone does not degrade.
         let (c, r) = finish(&items(), Outcome::Ran(sections(10, ""), String::new()));
         assert_eq!((c, r[2].status), (Color::Green, CheckStatus::Skip));
+        // No sensor is nothing to check; no session leaves it unknown.
+        assert_eq!(Tally::of(&r).to_string(), "2 passed, 1 skipped");
         // identity mismatch: red, ssh fails, nothing else runs.
         let (c, r) = finish(&items(), Outcome::Mismatch(mismatch_text("")));
         assert_eq!(c, Color::Red);
@@ -1161,8 +1377,12 @@ mod tests {
             (c, r[0].status, r[1].status),
             (Color::Red, CheckStatus::Fail, CheckStatus::Skip)
         );
-        // not located: gray, everything skipped.
+        assert_eq!(Tally::of(&r).to_string(), "1 failed, 2 not checked");
+        assert_eq!(human_text(&r[1]), "NOT CHECKED no SSH session");
+        // not located: gray, nothing checked.
         let (c, r) = finish(&items(), Outcome::NotLocated("not located".into()));
+        let t = Tally::of(&r);
+        assert_eq!((t.passed, t.skipped, t.not_checked), (0, 0, 3));
         assert_eq!(c, Color::Gray);
         assert!(r
             .iter()
@@ -1304,6 +1524,7 @@ mod tests {
             label: label.into(),
             status: st,
             detail: d.into(),
+            not_checked: false,
         };
         use CheckStatus::*;
         Report::new(vec![
@@ -1455,6 +1676,7 @@ mod tests {
             interface: None,
             network_name: None,
             via: None,
+            tailnet: None,
             monitoring: true,
             reasons: vec![],
             services: vec![],
@@ -1525,6 +1747,7 @@ mod tests {
                 label: "SSH".into(),
                 status: CheckStatus::Fail,
                 detail: why.into(),
+                not_checked: false,
             },
             CheckResult {
                 id: "disk".into(),
@@ -1532,6 +1755,7 @@ mod tests {
                 label: "Disk".into(),
                 status: CheckStatus::Skip,
                 detail: "no SSH session".into(),
+                not_checked: true,
             },
         ];
         d

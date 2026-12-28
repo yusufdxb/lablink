@@ -37,7 +37,9 @@ impl Target {
             return Err("Enter only the address. The username goes in the Username field.".into());
         }
         if s.contains(':') || s.contains('/') {
-            return Err("Enter the address without a port or path.".into());
+            return Err(
+                "Enter the address without a port or path. The port has its own field.".into(),
+            );
         }
         // All-numeric dotted text that is not an IP is a typo, not a name.
         if s.split('.').all(|l| l.chars().all(|c| c.is_ascii_digit())) {
@@ -55,6 +57,18 @@ impl Target {
             Target::Host(h) => h.clone(),
         }
     }
+}
+
+/// The SSH port as typed; nothing typed is the usual one.
+pub fn parse_port(input: &str) -> Result<u16, String> {
+    let s = input.trim();
+    if s.is_empty() {
+        return Ok(22);
+    }
+    s.parse()
+        .ok()
+        .filter(|p| *p > 0 && s.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| "The SSH port is a number from 1 to 65535. The usual one is 22.".into())
 }
 
 /// A LabLink name for the target: the first label of a hostname
@@ -125,7 +139,8 @@ pub fn resolve(host: &str) -> Result<Vec<IpAddr>, String> {
     Ok(v)
 }
 
-/// Add a device named `name` that LabLink reaches at `target` to `site`.
+/// Add a device named `name` that LabLink reaches at `target`, with SSH on
+/// `port`, to `site`.
 /// Refuses a name already used in the site and an address or hostname
 /// another device of the site already claims, so the dashboard never shows
 /// one machine twice. Returns the new device id.
@@ -134,6 +149,7 @@ pub fn add_to_config(
     site: &str,
     name: &str,
     target: &Target,
+    port: u16,
     username: &str,
 ) -> Result<String, String> {
     if !valid_name(name) {
@@ -165,6 +181,7 @@ pub fn add_to_config(
         ));
     }
     let mut d = DeviceConfig::named(name);
+    d.ssh_port = port;
     match target {
         Target::Ip(ip) => d.expected_ips.push(ip.to_string()),
         Target::Host(h) => d.hostnames.push(h.clone()),
@@ -226,6 +243,15 @@ mod tests {
     }
 
     #[test]
+    fn a_port_is_a_number_and_22_when_left_empty() {
+        assert_eq!(parse_port(""), Ok(22));
+        assert_eq!(parse_port(" 2222 "), Ok(2222));
+        for bad in ["0", "65536", "+22", "-1", "ssh", "22 23"] {
+            assert!(parse_port(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn free_name_is_per_site() {
         let c = cfg();
         assert_eq!(free_name(&c, "lab", "jetson"), "jetson-2");
@@ -236,11 +262,12 @@ mod tests {
     fn adds_a_valid_configured_device() {
         let mut c = cfg();
         let t = Target::parse("jetson-a.tail1234.ts.net").unwrap();
-        let id = add_to_config(&mut c, "home", "jetson-a", &t, "nvidia").unwrap();
+        let id = add_to_config(&mut c, "home", "jetson-a", &t, 2222, "nvidia").unwrap();
         assert_eq!(id, "home/jetson-a");
         let d = &c.sites[1].devices[0];
         assert_eq!(d.hostnames, ["jetson-a.tail1234.ts.net"]);
         assert_eq!(d.usernames, ["nvidia"]);
+        assert_eq!(d.ssh_port, 2222);
         assert!(
             d.ssh && d.host_key_fingerprints.is_empty(),
             "never pre-trusted"
@@ -253,15 +280,15 @@ mod tests {
     fn duplicates_in_the_same_site_are_refused() {
         let mut c = cfg();
         let ip = Target::parse("192.168.50.10").unwrap();
-        let e = add_to_config(&mut c, "lab", "other", &ip, "").unwrap_err();
+        let e = add_to_config(&mut c, "lab", "other", &ip, 22, "").unwrap_err();
         assert!(e.contains("already lab/jetson"), "{e}");
         let host = Target::parse("JETSON.local").unwrap();
-        assert!(add_to_config(&mut c, "lab", "other", &host, "").is_err());
+        assert!(add_to_config(&mut c, "lab", "other", &host, 22, "").is_err());
         let fresh = Target::parse("10.0.0.9").unwrap();
-        assert!(add_to_config(&mut c, "lab", "jetson", &fresh, "").is_err());
+        assert!(add_to_config(&mut c, "lab", "jetson", &fresh, 22, "").is_err());
         assert_eq!(c, cfg());
         // The same name and address in another site is a different device.
-        add_to_config(&mut c, "home", "jetson", &ip, "").unwrap();
+        add_to_config(&mut c, "home", "jetson", &ip, 22, "").unwrap();
     }
 
     #[test]

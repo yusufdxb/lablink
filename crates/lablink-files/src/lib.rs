@@ -2,6 +2,7 @@
 //! Rendering and native dialogs belong to the GUI, never to this crate.
 pub mod fs;
 pub mod preferences;
+pub mod records;
 pub mod staging;
 pub mod transfer;
 pub mod transport;

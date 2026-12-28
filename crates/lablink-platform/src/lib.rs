@@ -1,13 +1,17 @@
 //! Platform-specific, read-only network signals used to detect which site
 //! the user is at: default gateways, the neighbor (ARP) table and Wi-Fi
-//! SSIDs. Linux only; every function returns an empty result elsewhere or
-//! when the information is unavailable. Nothing here sends packets.
+//! SSIDs. Linux and macOS; every function returns an empty result elsewhere
+//! or when the information is unavailable. Nothing here sends packets.
 //!
 //! The generic site logic (`lablink_core::site`) never calls the OS: it only
 //! consumes the values produced here, so a port to another OS replaces this
 //! crate and the rtnetlink code in `lablink-discovery`, nothing else.
 
 use std::net::Ipv4Addr;
+
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub mod macos;
 
 /// An IPv4 default route.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +21,14 @@ pub struct DefaultRoute {
     pub metric: u32,
 }
 
+/// IPv4 default routes from the routing table, preferred route first.
+#[cfg(target_os = "macos")]
+pub fn default_routes() -> Vec<DefaultRoute> {
+    macos::default_routes().unwrap_or_default()
+}
+
 /// IPv4 default routes from `/proc/net/route`, lowest metric first.
+#[cfg(not(target_os = "macos"))]
 pub fn default_routes() -> Vec<DefaultRoute> {
     std::fs::read_to_string("/proc/net/route")
         .map(|t| parse_routes(&t))
@@ -60,8 +71,28 @@ pub fn parse_routes(text: &str) -> Vec<DefaultRoute> {
     v
 }
 
+/// What to tell a person whose macOS keeps LabLink off the local network.
+pub const LOCAL_NETWORK_DENIED: &str = "macOS does not let LabLink use the local network. Allow it in System Settings, Privacy & Security, Local Network, then look again. Devices reached over Tailscale are not affected.";
+
+/// See [`LOCAL_NETWORK_DENIED`]. Other systems have no such permission.
+pub fn local_network_denied() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::local_network_denied();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// MAC address of `ip` from the ARP table, lower-case `aa:bb:cc:dd:ee:ff`.
+#[cfg(target_os = "macos")]
+pub fn arp_mac(ip: Ipv4Addr) -> Option<String> {
+    let table = macos::neighbors().ok()?;
+    let mut found = table.iter().filter_map(macos::Message::neighbor);
+    found.find(|(i, _)| *i == ip)?.1
+}
+
 /// MAC address of `ip` from `/proc/net/arp` (complete entries only),
 /// lower-case `aa:bb:cc:dd:ee:ff`.
+#[cfg(not(target_os = "macos"))]
 pub fn arp_mac(ip: Ipv4Addr) -> Option<String> {
     let t = std::fs::read_to_string("/proc/net/arp").ok()?;
     parse_arp(&t, ip)
@@ -150,6 +181,10 @@ pub fn ssid(interface: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// Not available. macOS gives the network name only to programs the user
+/// allowed to use Location Services (CoreWLAN returns nothing and the system
+/// tools print `<redacted>` without it), and LabLink never causes that
+/// prompt. The gateway's address and MAC identify the network instead.
 #[cfg(not(target_os = "linux"))]
 pub fn ssid(_interface: &str) -> Option<String> {
     None

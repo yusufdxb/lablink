@@ -60,6 +60,8 @@ if [ -f "$entry" ]; then
     fi
 fi
 rm -f "$prefix/bin/lablink" "$prefix/bin/lablinkd" "$prefix/bin/lablink-gui" "$prefix/share/lablink/data-dir"
+rm -f "$prefix"/lib/lablink/lablink-ros-relay-*
+rmdir "$prefix/lib/lablink" 2>/dev/null || true
 # Under the default prefix these are the shared entries kept above.
 [ "$prefix/share/applications/lablink-gui.desktop" -ef "$entry" ] || rm -f "$prefix/share/applications/lablink-gui.desktop"
 [ "$prefix/share/icons/hicolor/scalable/apps/lablink.svg" -ef "$data/icons/hicolor/scalable/apps/lablink.svg" ] || rm -f "$prefix/share/icons/hicolor/scalable/apps/lablink.svg"

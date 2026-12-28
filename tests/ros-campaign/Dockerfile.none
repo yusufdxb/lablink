@@ -1,0 +1,4 @@
+# A client computer without any ROS installation.
+FROM ubuntu:24.04
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh-client python3 iproute2 iputils-ping procps ca-certificates >/dev/null && rm -rf /var/lib/apt/lists/* \
+ && (userdel -r ubuntu 2>/dev/null || true) && useradd -m -u 1000 -s /bin/bash lab

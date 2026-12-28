@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Exercise the actual development GUI against disposable localhost fixtures.
 No production daemon/config, lab device, password or terminal keystroke capture.
-Run: xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- \
+Run: xvfb-run -a -s '-noreset -screen 0 1280x900x24' dbus-run-session -- \
   python3 scripts/capture-onboarding-gui.py
-Requires Pillow and xdotool. Saves actual screenshots under docs/onboarding.
+Requires Pillow, xdotool and python3-gi with Atspi. Saves actual screenshots under docs/onboarding.
 """
 import importlib.util
 import json
@@ -20,7 +20,7 @@ spec = importlib.util.spec_from_file_location("terminal_fixtures", Path(__file__
 fixtures = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixtures)
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "docs/onboarding/screenshots"
+OUT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "docs/onboarding/screenshots"
 OUT.mkdir(parents=True, exist_ok=True)
 # The fixture daemon reports this build's version, so the GUI does not refuse
 # commands as it would for an outdated daemon.
@@ -125,58 +125,65 @@ def shot(name):
     print(OUT / name, flush=True)
 
 
+spec = importlib.util.spec_from_file_location("tour", ROOT / "scripts/gui-tour.py")
+tour = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tour)
+import shutil
+
 f = GuiFixture()
+for name in ("lablink", "lablink-gui"):
+    shutil.copy(Path(os.environ.get("LABLINK_BIN_DIR", ROOT / "target/debug")) / name, f.bin / name)
+f.env.pop("WAYLAND_DISPLAY", None)
+f.env["TERMINAL"] = "gnome-terminal"
+g = tour.Gui(f, OUT)
 try:
-    # Exercise the user's default entry point as well as the GUI workflow.
-    gui = subprocess.Popen([str(ROOT / "target/debug/lablink")], env=f.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    fixtures.wait_for(lambda: subprocess.run(["xdotool", "search", "--name", "^LabLink$"], stdout=subprocess.DEVNULL).returncode == 0)
-    window = subprocess.check_output(["xdotool", "search", "--name", "^LabLink$"], text=True).splitlines()[0]
-    # The window sits at the origin so these coordinates are screen
-    # coordinates of the merged sidebar GUI (about 1120x850).
-    action("windowmove", window, 0, 0)
-    action("windowfocus", window)
-    time.sleep(2)
-    click(60, 150)  # Discovered
-    shot("01-discovered.png")
-    click(1016, 266)  # Connect securely... on the localhost fixture row
-    shot("02-details.png")
-    click(266, 481)  # SSH username
-    action("type", "--clearmodifiers", f.plan["username"])
-    click(169, 578)  # Continue
-    fixtures.wait_for(lambda: any(r["method"] == "trust" for r in f.calls))
-    shot("03-identity.png")
+    # Controls are found by their accessible names (see gui-tour.py).
+    g.key("ctrl+2")
+    g.see("Local test fixture")
+    g.shot("01-discovered")
+    g.click("Connect")
+    g.see("Connect a device")
+    g.shot("02-details")  # before the login name of whoever runs this is in it
+    g.click("SSH username")
+    g.type(f.plan["username"])
+    g.click("Continue")
     # The fingerprint comes independently from the fixture's local
     # ssh-keygen result, rather than the daemon's displayed claim.
-    click(134, 524)  # I independently verified every fingerprint above.
-    click(238, 564)  # Confirm identity and continue
+    g.see(f.plan["fingerprints"][0])
+    g.shot("03-identity")
+    assert not f.confirmed
+    g.click("I compared every fingerprint above with the device itself.")
+    g.click("Trust this device")
     fixtures.wait_for(lambda: f.confirmed)
-    shot("04-authentication.png")
-    click(134, 405)  # Use an existing SSH key
-    click(230, 445)  # Choose a different SSH key
-    click(285, 507)  # Private-key path
-    action("type", "--clearmodifiers", str(f.key))
-    click(238, 583)  # Open authentication terminal
+    g.see("Set up your login")
+    g.click("Use my existing key")
+    if not g.find("Private key"):
+        g.click("Use another key file")
+    g.click("Private key")
+    g.key("ctrl+a")
+    g.type(str(f.key))
+    g.shot("04-authentication")
+    g.click("Open terminal")
     fixtures.wait_for(lambda: f.device and f.device["identity"] == "verified", seconds=60)
-    time.sleep(1)
-    action("windowfocus", window)
-    shot("05-name.png")
-    click(266, 383)  # Friendly name
-    action("type", "--clearmodifiers", "Home test workstation")
-    click(177, 419)  # Save device
+    g.see("The login works", 30)
+    g.x("windowfocus", g.win)
+    g.click("Name", 1)
+    g.type("Home test workstation")
+    g.shot("05-name")
+    g.click("Save device")
     fixtures.wait_for(lambda: f.device.get("label") == "Home test workstation")
-    shot("06-connected.png")
-    click(156, 388)  # Done
-    click(60, 104)  # Devices
-    shot("07-device.png")
+    g.see("Home test workstation is connected")
+    g.shot("06-connected")
+    g.click("Done")
+    g.key("ctrl+1")
+    g.see("Open Home test workstation")
+    g.shot("07-device")
     assert f.device["site"] == "home"
     assert f.device["identity"] == "verified"
     assert f.device["ssh_auth"] == "ok"
     assert all(r.get("params", {}).get("device", "home/").startswith("home/")
                for r in f.calls if r["method"] in ("trust", "resolve", "set"))
     print("GUI flow passed; screenshots use isolated fixture data.", flush=True)
-
 finally:
-    if 'gui' in locals():
-        gui.terminate()
-        gui.wait(timeout=5)
+    g.close()
     f.close()

@@ -18,6 +18,8 @@ lablink-core.workspace = true
 lablink-ssh.workspace = true
 lablink-doctor.workspace = true
 lablink-setup.workspace = true
+lablink-ros.workspace = true
+libc.workspace = true
 serde_json.workspace = true
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
 # eframe's default features turn this on through `winit/default`; with
@@ -30,6 +32,23 @@ winit = { version = "0.30.13", default-features = false, features = ["wayland-cs
 lablink-files = { path = "../lablink-files" }
 rfd = "0.18.0"
 jiff = { version = "1", default-features = false, features = ["std"] }
+
+# macOS: the menu bar and hiding to the Dock (src/macos.rs). The versions
+# rfd already brings in; no new crate.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSEvent",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPasteboard",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDictionary", "NSString"] }
 
 [dev-dependencies]
 tempfile.workspace = true

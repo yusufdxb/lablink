@@ -78,11 +78,8 @@ jobs:
           key: msrv
       - run: cargo "+$MSRV" check --workspace --all-targets --locked
 
-  # macOS can run the CLI and daemon but has no package, installer
-  # or service management; see docs/PORTABILITY.md. This builds and tests the
-  # crates that have macOS code paths (core/paths.rs ACL check,
-  # files/fs.rs renameatx_np) and the CLI and daemon on top of them. The GUI
-  # and the Linux-only setup paths are not covered here.
+  # The whole workspace on Apple silicon. Not covered: the packaged app, ROS
+  # over a network and the Local Network permission (docs/TESTING.md).
   macos:
     timeout-minutes: 60
     runs-on: macos-15
@@ -92,10 +89,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install && rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --locked -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon --all-targets
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: >-
-          cargo test --locked --no-fail-fast
-          -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon
+          cargo test --workspace --locked --no-fail-fast
 
   dependencies:
     timeout-minutes: 60
