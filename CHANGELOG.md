@@ -6,9 +6,9 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.4.6]
+## [0.4.6] - 2026-12-28
 
-The first release after 0.4.4. It includes 0.4.5.
+A pre-release, the first release after 0.4.4. It includes 0.4.5.
 
 ### Added
 

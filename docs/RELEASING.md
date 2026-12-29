@@ -63,12 +63,15 @@ In CI, a `v*` tag also gets a Sigstore build-provenance attestation for the
   workflow token and approval for workflows from outside contributors.
 - Protect `main` (no force pushes or deletion, changes through pull
   requests) and require these checks, which run on every pull request:
-  `lint`, `test`, `dependencies`, `secrets`, `release`,
-  `cleanroom (ubuntu:20.04)`, `cleanroom (ubuntu:22.04)`,
+  `lint`, `test`, `msrv`, `macos`, `dependencies`, `secrets`, `release`,
+  `reproduce`, `cleanroom (ubuntu:20.04)`, `cleanroom (ubuntu:22.04)`,
   `cleanroom (ubuntu:24.04)` and `aarch64-check`. Never require
-  `provenance`: it runs only for `v*` tags.
-- Restrict creating, moving and deleting `v*` tags to administrators: a tag
-  is what makes CI sign artifacts.
+  `provenance` (it runs only for `v*` tags), the checks of the Linux installer
+  workflow (they run only when its files change) or `upgrade` (its names
+  contain versions that change): a required check that does not run blocks
+  every merge. Look at `upgrade` yourself before merging.
+- Nobody moves or deletes a `v*` tag, administrators included, and only
+  administrators create one: a tag is what makes CI sign artifacts.
 - Date the CHANGELOG entry in the tagged commit; tag that commit, wait for
   its CI run (including `provenance`), check that the `lablink-dist`
   artifact's `SHA256SUMS` equals a local `scripts/release.sh` build, verify
