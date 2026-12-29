@@ -15,7 +15,7 @@ from pathlib import Path
 
 R = Path(__file__).resolve().parents[2]
 a = argparse.ArgumentParser(); a.add_argument("--deb", required=True); a.add_argument("--out", type=Path, required=True)
-a.add_argument("--read", type=float, default=0); a.add_argument("--relay", action="store_true", help="UDP between the two is blocked"); a.add_argument("--id", default="1"); a.add_argument("--upto", type=int, default=99)
+a.add_argument("--read", type=float, default=0); a.add_argument("--relay", action="store_true", help="UDP between the two is blocked"); a.add_argument("--id", default="1"); a.add_argument("--programs", help="a directory whose programs replace the package's (development)")
 a = a.parse_args(); a.out.mkdir(parents=True, exist_ok=True)
 DESK, SRC, NET, SUB = f"llnew-{a.id}-desk", f"llnew-{a.id}-src", f"llnew-{a.id}", f"10.21{8 + int(a.id) % 2}.{int(a.id)}"
 steps = []
@@ -63,6 +63,9 @@ try:
     end = time.time() + 60
     while time.time() < end and not any(w in on("systemctl --user is-system-running", check=False) for w in ("running", "degraded")): time.sleep(0.5)
     sh("docker", "cp", a.deb, f"{DESK}:/var/tmp/lablink.deb"); t = time.time(); sh("docker", "exec", DESK, "bash", "-c", "dpkg -i /var/tmp/lablink.deb || (apt-get update -qq; apt-get install -y -f -qq)"); install = time.time() - t
+    if a.programs:
+        for b in ("lablink", "lablinkd", "lablink-gui"): sh("docker", "cp", f"{a.programs}/bin/{b}", f"{DESK}:/usr/bin/{b}")
+        sh("docker", "cp", f"{a.programs}/lib/lablink", f"{DESK}:/usr/lib/")
     for f in ("scripts/gui-tour.py", "tests/cleanroom/gui.py"): sh("docker", "cp", str(R / f), f"{DESK}:/var/tmp/")
     sh("docker", "cp", str(R / "Cargo.toml"), f"{DESK}:/var/Cargo.toml")
     on("Xvfb :99 -noreset -screen 0 1160x820x24 >/tmp/x.log 2>&1 & sleep 1.5"); print(on("lablink --version").strip(), f"installed in {install:.1f} s")

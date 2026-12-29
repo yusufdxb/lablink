@@ -290,6 +290,7 @@ fn list_topics(device: &str) -> Result<Vec<String>, String> {
         "ros2",
         "topic",
         "list",
+        "-v",
         "--no-daemon",
         "--spin-time",
         "3",
@@ -313,12 +314,22 @@ fn list_topics(device: &str) -> Result<Vec<String>, String> {
 }
 
 /// The robot's topics: LabLink's own and ROS's housekeeping are left out.
+/// `ros2 topic list -v`: what is published, with its type. A topic that
+/// somebody only listens to brings no data.
 fn parse_topics(text: &str) -> Vec<String> {
     let mut l: Vec<String> = text
         .lines()
-        .map(|t| clean(t.trim()))
-        .filter(|t| t.starts_with('/') && !t.contains(char::is_whitespace))
-        .filter(|t| !t.contains("lablink_") && t != "/rosout" && t != "/parameter_events")
+        .skip_while(|t| !t.starts_with("Published topics"))
+        .take_while(|t| !t.starts_with("Subscribed topics"))
+        .filter_map(|t| t.trim().strip_prefix("* "))
+        .filter_map(|t| {
+            let (name, rest) = t.split_once(' ')?;
+            let ty = rest.strip_prefix('[')?.split_once(']')?.0;
+            Some((clean(name), clean(&ty.replace("/msg/", "/"))))
+        })
+        .filter(|(t, _)| t.starts_with('/') && !t.contains(char::is_whitespace))
+        .filter(|(t, _)| !t.contains("lablink_") && t != "/rosout" && t != "/parameter_events")
+        .map(|(t, ty)| format!("{t}   {ty}"))
         .take(500)
         .collect();
     l.sort();
@@ -2518,8 +2529,8 @@ mod tests {
     #[test]
     fn only_the_robots_topics_are_listed() {
         assert_eq!(
-            parse_topics("/scan\n/rosout\nWARN: x\n/lablink_probe_1_a\n/camera/image\n/scan\n/parameter_events\n"),
-            ["/camera/image", "/scan"]
+            parse_topics("WARN: x\nPublished topics:\n * /scan [sensor_msgs/msg/LaserScan] 1 publisher\n * /rosout [rcl_interfaces/msg/Log] 2 publishers\n * /lablink_probe_1_a [std_msgs/msg/String] 1 publisher\n * /camera/image [sensor_msgs/msg/Image] 1 publisher\n\nSubscribed topics:\n * /cmd_vel [geometry_msgs/msg/Twist] 1 subscriber\n"),
+            ["/camera/image   sensor_msgs/Image", "/scan   sensor_msgs/LaserScan"]
         );
     }
 

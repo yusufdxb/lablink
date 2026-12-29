@@ -63,6 +63,8 @@ pub struct Live<'a> {
     /// The background service answers.
     pub service: bool,
     pub site: Option<String>,
+    /// Networks that may be scanned once, when the person asks for it.
+    pub offers: Vec<crate::scan::Offer>,
 }
 
 /// The device being named, before it is added.
@@ -109,6 +111,8 @@ pub struct Wizard {
 pub enum Action {
     Apply(InitOptions),
     Discover,
+    /// Ask every address of this network once.
+    Scan(crate::scan::Offer),
     /// The add request ([`Cmd::Adopt`]).
     Adopt(Box<Cmd>),
     ByAddress,
@@ -553,6 +557,27 @@ impl Wizard {
                 out.push(Action::Discover);
             }
         });
+        // Most computers say nothing until they are asked.
+        let asked = live
+            .report
+            .map(crate::scan::scanned)
+            .is_some_and(|s| !s.is_empty());
+        if !live.searching && live.service && !asked {
+            for o in &live.offers {
+                kit::card(ui, |ui| {
+                    kit::setting(
+                        ui,
+                        "Your device is not listed?",
+                        &format!("Many computers are quiet. LabLink can ask all {} addresses of {} once.", o.hosts, o.cidr),
+                        |ui| {
+                            if ui.add(kit::button("Ask once").small()).clicked() {
+                                out.push(Action::Scan(o.clone()));
+                            }
+                        },
+                    );
+                });
+            }
+        }
         self.steps(ui, "Continue");
     }
 
@@ -1069,6 +1094,7 @@ mod tests {
             report: None,
             service: true,
             site: None,
+            offers: vec![],
         };
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
