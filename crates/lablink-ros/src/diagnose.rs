@@ -469,6 +469,12 @@ pub fn static_causes(f: &Facts, managed: Option<&EnvSpec>) -> Vec<Cause> {
             Side::Robot,
             true,
             match &f.robot.distro {
+                _ if f.robot.containers.len() > 1 => format!(
+                    "{}: ROS 2 runs in several containers there ({}); choose one with `lablink ros connect {} --container NAME`",
+                    f.device,
+                    f.robot.containers.iter().map(|c| c.container.name.as_str()).collect::<Vec<_>>().join(", "),
+                    f.device
+                ),
                 _ if f.robot.contained => format!("{}: ROS 2 runs there in a container, and the account {} may not use the container engine", f.device, f.robot.host.user),
                 Some(d) => format!("{}: its nodes use ROS 2 {d}, but LabLink found no installation of it that it can use", f.device),
                 None => format!("{}: no ROS 2 found, neither installed nor in a running container", f.device),

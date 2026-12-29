@@ -8,6 +8,14 @@ All notable changes are listed here. The format follows
 
 Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
 
+### Behaviour changes
+
+- `ros connect` with `--send` or `--call` to a computer on which ROS runs in more
+  than one domain ends with ACTION REQUIRED (exit 7) until you name one with
+  `--domain N`, unless the connection was made before. Until now it took the
+  domain with the most nodes at that moment, which could be another robot's.
+  Use `--domain N` in scripts for such computers.
+
 ### Added
 
 - ROS Connect: sources whose ROS runs in a Docker or Podman container, is built
@@ -33,6 +41,9 @@ Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
 
 ### Fixed
 
+- A connection could move to another robot: when a second ROS system on the same
+  computer had more nodes, the next check or connect followed that one, commands
+  included. A connection stays with the domain it was made with.
 - ROS Connect said CONNECTED in domain 0 when the nodes ran under another
   account in another domain, and no data arrived. It uses their domain now.
 - A connection whose test messages passed was called connected although a topic

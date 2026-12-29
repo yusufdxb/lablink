@@ -423,6 +423,18 @@ impl Profile {
 
     /// The relay this connection runs on, if it is one and may be one.
     /// Whoever runs a relay asks here.
+    /// The domain on the source this connection was made with. One machine can
+    /// run several ROS systems, and which has the most nodes changes: a
+    /// connection must not move to another robot because of that.
+    pub fn source_domain(&self) -> Option<u32> {
+        match (&self.verified, &self.native) {
+            (Some(v), _) if v.spec.relay => v.robot.as_ref().map(|r| r.domain.unwrap_or(0)),
+            (Some(v), _) => Some(v.spec.domain),
+            (None, Some(n)) => Some(n.env.domain.unwrap_or(0)),
+            _ => None,
+        }
+    }
+
     pub fn relay(&self) -> Option<Plan> {
         let v = self
             .verified

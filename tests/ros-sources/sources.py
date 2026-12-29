@@ -176,6 +176,27 @@ def two_domains(w, c):
 
 
 @scenario()
+def another_robot_beside(w, c):
+    """S6, after a real run in which it happened: a second ROS system starts on
+    the source and has more nodes. The connection stays with its robot, also in
+    the daemon's own checks, and commands are never sent on a guess."""
+    other = w.domain + 100 if w.domain < 130 else w.domain - 50
+    dom = lambda v: (v.get("ends") or {}).get("domain")
+    w.node(D(w)); v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws"); c.ok("connected to the only one", dom(v) == w.domain and v["state"] == "limited", short(v))
+    for i in range(3): w.node(f"ROS_DOMAIN_ID={other}", name=f"other_{i}")
+    v = w.ros("check", "robot"); c.ok("a check stays", dom(v) == w.domain and v["state"] == "limited", short(v))
+    v = w.ros("connect", "robot"); c.ok("connecting again stays", dom(v) == w.domain and v["state"] == "limited", short(v))
+    w.on(w.rb, "pkill -f __node:=robot_talker"); w.on(w.ws, "pkill -f '[_]lablink_relay_'", check=False); time.sleep(12)
+    st = w.ros("status", "robot")["connections"][0]; c.ok("its robot gone, the daemon does not take the other", (st.get("ends") or {}).get("domain") == w.domain, st.get("ends"))
+    w.on(w.ws, "/ll/lablink ros exec robot -- timeout 6 ros2 topic pub -r 5 /from_ws std_msgs/msg/String '{data: wrong}' >/dev/null 2>&1", check=False)
+    c.ok("R3 the other robot got nothing", "wrong" not in w.on(w.rb, "cat /tmp/other_*.log", check=False).stdout)
+    w.ros("disconnect", "robot"); w.node(D(w))
+    v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws")
+    c.ok("commands and two systems: asks which", v["state"] == "action-required" and str(w.domain) in v["summary"] and str(other) in v["summary"], short(v))
+    v = w.ros("connect", "robot", "--allow", "relay", "--domain", str(w.domain)); c.ok("chosen: connected", dom(v) == w.domain and v["state"] == "limited", short(v)); c.works(w)
+
+
+@scenario()
 def bag(w, c):
     """S7"""
     w.node(D(w)); e = f". /opt/ros/humble/setup.bash; export ROS_DOMAIN_ID={w.domain}; cd /tmp"

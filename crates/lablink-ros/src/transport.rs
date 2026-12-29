@@ -100,7 +100,7 @@ pub enum Commands {
 impl Commands {
     pub fn label(self) -> &'static str {
         match self {
-            Commands::NamedTopics => "only on topics named with --send",
+            Commands::NamedTopics => "only what is named with --send and --call",
             Commands::NotLimited => "NOT limited: every ROS program here can send to the robot",
         }
     }

@@ -236,6 +236,8 @@ lablink ros connect robot --call none        # withdraw
   caller: it waits, as for any service that does not answer.
 - It needs the compiled relay at both ends (Humble, Jazzy, Lyrical on x86-64 and
   ARM64). At most 60 services, 32 MB for one request or answer.
+- The first `ros2 param` or `ros2 node` command may say "Node not found" while
+  `ros2` starts its helper; the next one works, as without LabLink.
 - `ros2 action send_goal` of Jazzy ends on Ctrl-C without waiting for its own
   cancel request to leave; about one in six did not get through in our test. Programs
   that wait for the answer always got it.
@@ -253,7 +255,7 @@ or industrial computer, a simulator, a bag that is played. What it looks at:
 | In a Docker or Podman container | Used if the login may use the engine; the test and the relay then run inside. With `--network host` DDS works too, with a network of its own only the relay does. If the login may not use the engine, the result says so |
 | Nodes of another account, such as a system service | Their domain is read from the UDP ports that are open. Their other settings cannot be read |
 | No nodes at all, but another computer's data arrive there | Direct DDS is tried; if those nodes do not reach this computer, the relay passes on what arrives there |
-| Several domains or containers | The one most nodes use, and the result names the others. `--domain N`, `--container NAME` choose; `--domain auto`, `--container none` go back |
+| Several domains or containers | The one most nodes use, and the result names the others. The connection then stays with it. With `--send` or `--call` LabLink does not guess: it asks for `--domain N`. `--domain N`, `--container NAME` choose; `--domain auto`, `--container none` go back |
 
 A result also says whether **the source's own data** arrives. Test messages show
 that the way is open; `live data arrives (/scan)` shows that there is something

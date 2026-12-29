@@ -232,12 +232,17 @@ impl Inspection {
 
     /// Every domain ROS uses there, as far as it can be seen.
     pub fn domains_in_use(&self) -> Vec<u32> {
-        let nodes = self.processes.iter().filter(|p| p.is_node());
-        let mut v: Vec<u32> = nodes
+        let mut v: Vec<u32> = self
+            .processes
+            .iter()
+            .filter(|p| p.is_node() && !self.daemons.iter().any(|d| d.pid == p.pid))
             .filter_map(|p| p.env.domain().ok())
             .map(|d| d.unwrap_or(0))
-            .chain(self.domains.keys().copied())
             .collect();
+        // `ros2` leaves a helper in whatever domain it was last used in.
+        let helper = |d: u32| self.daemons.iter().any(|x| x.domain.unwrap_or(0) == d);
+        let ports = self.domains.keys().copied();
+        v.extend(ports.filter(|d| !helper(*d)).collect::<Vec<_>>());
         v.sort_unstable();
         v.dedup();
         v
@@ -405,8 +410,10 @@ fn facts(
     {
         // Programs that this account cannot look into, a system service or a
         // container, run in a domain its files do not name. Their ports do.
+        let helper = |d: u32| daemons.iter().any(|x| x.domain.unwrap_or(0) == d);
         let busiest = domains
             .iter()
+            .filter(|(d, _)| !helper(**d))
             .max_by_key(|(d, n)| (**n, std::cmp::Reverse(**d)));
         if let Some((d, _)) = busiest {
             effective.vars.insert("ROS_DOMAIN_ID".into(), d.to_string());

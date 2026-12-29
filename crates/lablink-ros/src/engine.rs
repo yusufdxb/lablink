@@ -294,17 +294,34 @@ impl Engine<'_> {
     fn facts_with(&self, at: &Located, whose: As, probe_net: bool) -> Result<Facts, RemoteError> {
         self.say("Reading the ROS setup of both machines");
         self.robot.enter(None);
-        let want = self
-            .store
-            .load(&at.id)
-            .ok()
-            .flatten()
-            .map(|p| p.source)
-            .unwrap_or_default();
+        let known = self.store.load(&at.id).ok().flatten();
+        let made_with = known.as_ref().and_then(Profile::source_domain);
+        let mut want = known.map(|p| p.source).unwrap_or_default();
+        if self.unattended {
+            // Another robot is a person's decision.
+            want.domain = want.domain.or(made_with);
+        }
         let source = |back| {
-            let host =
-                inspect::inspect_source(self.robot, &at.id, back, INSPECT_LIMIT, want.domain)?;
-            self.source(at, &want, host, back)
+            let read = |want: &crate::store::Chosen| {
+                self.robot.enter(None);
+                let host =
+                    inspect::inspect_source(self.robot, &at.id, back, INSPECT_LIMIT, want.domain)?;
+                self.source(at, want, host, back)
+            };
+            let found = read(&want)?;
+            // It stays with its robot for as long as that runs.
+            let stay = made_with.filter(|d| {
+                want.domain.is_none()
+                    && *d != found.effective_domain()
+                    && found.domains_in_use().contains(d)
+            });
+            match stay {
+                Some(d) => read(&crate::store::Chosen {
+                    domain: Some(d),
+                    ..want.clone()
+                }),
+                None => Ok(found),
+            }
         };
         let (here, robot) = if probe_net {
             let here =
@@ -1003,6 +1020,15 @@ impl Engine<'_> {
             Ok(f) => f,
             Err(e) => return Ok(unreachable(p, at, &e, t0)),
         };
+        // Which robot gets the commands is not LabLink's to guess.
+        let domains = f.robot.domains_in_use();
+        if p.requested.limited
+            && p.source.domain.is_none()
+            && domains.len() > 1
+            && !p.source_domain().is_some_and(|d| domains.contains(&d))
+        {
+            return Ok(ambiguous(p, at, &f, &domains, t0));
+        }
         // What was wrong is judged against the user's own environment, so
         // the report explains why ROS did not work by itself.
         let mut causes = diagnose::static_causes(&f, None);
@@ -2857,6 +2883,33 @@ fn refused(p: &Profile, at: &Located, t0: Instant) -> Outcome {
             p.requested.name(),
             p.limit_text()
         ),
+        ..unreachable(p, at, &RemoteError::Failed(String::new()), t0)
+    }
+}
+
+/// Commands are permitted, and several ROS systems run on that computer.
+fn ambiguous(p: &Profile, at: &Located, f: &Facts, domains: &[u32], t0: Instant) -> Outcome {
+    let list = domains.iter().map(u32::to_string).collect::<Vec<_>>();
+    let causes = diagnose::static_causes(f, None);
+    Outcome {
+        state: State::ActionRequired,
+        summary: format!(
+            "nothing was connected: ROS runs in the domains {} on {}, and what you permitted to be sent could reach the wrong one; choose with `lablink ros connect {} --domain N`",
+            list.join(", "),
+            at.id,
+            at.id
+        ),
+        causes: causes
+            .into_iter()
+            .filter(|c| c.code == Code::NodesDisagree && c.side == Side::Robot)
+            .collect(),
+        needs: vec![Need {
+            permission: None,
+            what: format!(
+                "Say which ROS domain is meant, one of {}. In the app: Advanced connection settings, ROS on the device.",
+                list.join(", ")
+            ),
+        }],
         ..unreachable(p, at, &RemoteError::Failed(String::new()), t0)
     }
 }
