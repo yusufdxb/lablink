@@ -1082,6 +1082,7 @@ def scan():
         tx.ordered(OFFER, json.dumps([next_id, name, ty, be, tl, layout(ty)]).encode())
 
 
+NO_CALLS = "services and actions need the compiled relay at both ends, which does not run here; nothing named with --call is carried"
 BUSY = "messages were lost before LabLink could read them: that computer is too busy at times, or its own network loses them"
 busy = [-1e9, 0]  # when that was last seen, and how many by then
 PARTS = ("lost", "unsure", "delayed", "reordered", "doubled")
@@ -1469,8 +1470,9 @@ def stats():
         "open": tally("open") + number("open"),
         "silent_ms": int((time.monotonic() - last_rx[0]) * 1000),
         "rate_bps": number("rate_bps"), "link_full": bool(remote.get("full")) or counts["late"] > was_late[0],
-        "thinned": number("thinned"), "unsupported": [str(x)[:200] for x in p[:3]] if isinstance(p := remote.get("problems"), list) else [],
+        "thinned": number("thinned"), "unsupported": ([NO_CALLS] if C.get("call") else []) + ([str(x)[:200] for x in p[:3] if x != NO_CALLS] if isinstance(p := remote.get("problems"), list) else []),
         "dropped_by": named(remote.get("dropped_by")), "traffic_bps": named(remote.get("traffic_bps")),
+        "services": 0,
         "different_types": sorted(differs | {t for t in (remote.get("differs") or [] if isinstance(remote.get("differs"), list) else []) if isinstance(t, str) and TYPE.match(t)})[:10],
         "missing_types": sorted(skipped)[:10], "missing_on_robot": theirs,
         "conflicts": sorted(conflicts)[:10]}) + "\n")

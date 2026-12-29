@@ -44,6 +44,8 @@ pub struct Status {
     /// Topics offered by the robot, and how many are listened to now.
     pub topics: u32,
     pub active: u32,
+    /// Services that can be called here, those of actions included.
+    pub services: u32,
     pub messages_in: u64,
     pub messages_out: u64,
     pub bytes_in: u64,
@@ -298,6 +300,9 @@ pub struct Plan {
     pub robot: QueryEnv,
     /// Topics carried from here to the robot, as named by the user.
     pub send: Vec<String>,
+    /// Services, actions and nodes (their parameters) programs here may call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call: Vec<String>,
     #[serde(default)]
     pub shape: Shape,
     /// The robot's processor, as `uname -m` says it.
@@ -383,8 +388,8 @@ impl Plan {
     }
 
     fn config(&self, side: &str, hex: &str) -> Result<String, String> {
-        if let Some(t) = self.send.iter().find(|t| !crate::script::valid_topic(t)) {
-            return Err(format!("invalid topic name '{t}'"));
+        if let Some(t) = self.send.iter().chain(&self.call).find(|t| !crate::script::valid_topic(t)) {
+            return Err(format!("invalid name '{t}'"));
         }
         self.shape.validate(&self.send)?;
         let rates: BTreeMap<&String, f64> = self
@@ -394,7 +399,7 @@ impl Plan {
             .map(|(t, r)| (t, f64::from(*r) / 1000.0))
             .collect();
         // `node`: what an inspection knows LabLink's own programs by.
-        let cfg = json!({"side": side, "hex": hex, "send": self.send, "dead_s": DEAD_S,
+        let cfg = json!({"side": side, "hex": hex, "send": self.send, "call": self.call, "dead_s": DEAD_S,
                          "rates": rates, "jpeg": self.shape.jpeg, "node": "_lablink_relay_",
                          // Linux ends it with its parent; elsewhere it looks.
                          "parent": if side == "here" && !cfg!(target_os = "linux") { std::process::id() } else { 0 }});
@@ -715,6 +720,7 @@ mod tests {
             spec,
             robot: QueryEnv::new("humble"),
             send: vec!["/from_ws".into()],
+            call: vec![],
             shape: Shape::default(),
             robot_arch: Some("aarch64".into()),
         }

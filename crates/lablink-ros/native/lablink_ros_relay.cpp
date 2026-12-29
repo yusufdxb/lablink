@@ -14,6 +14,9 @@
 #include <rclcpp/serialized_message.hpp>
 #include <rclcpp/typesupport_helpers.hpp>
 #include <rclcpp/version.h>
+#include <rcl/client.h>
+#include <rcl/graph.h>
+#include <rcl/service.h>
 #include <rmw/rmw.h>
 #include <rosidl_typesupport_introspection_cpp/field_types.hpp>
 #include <rosidl_typesupport_introspection_cpp/identifier.hpp>
@@ -70,6 +73,9 @@ constexpr size_t MAX_CONTROL = 1024 * 1024;
 constexpr size_t MAX_INBOX = 64 * 1024 * 1024;
 constexpr size_t MAX_CHUNK_RESERVE = 256 * 1024;
 constexpr size_t MAX_TOPICS = 300;
+constexpr size_t MAX_SERVICES = 60;       // each is asked in every turn
+constexpr size_t MAX_CALLS = 1000;        // not answered yet
+constexpr size_t MAX_SVC_QUEUE = 40 * 1024 * 1024;
 constexpr double QUEUE_S = 0.5;
 constexpr double LAG_S = 0.04;
 constexpr double STALE_S = 1.0;
@@ -96,6 +102,12 @@ enum FrameKind : uint8_t {
   LOAD = 11,
   CHUNK = 12,
   DATA_Z = 13,
+  SVC_OFFER = 14,  // robot: [id, name, type, layout, node]
+  SVC_GONE = 15,
+  SVC_PART = 16,   // a piece of a SVC_CALL or SVC_REPLY
+  SVC_DONE = 17,   // robot: a call was handed to its server, or refused
+  SVC_CALL = 18,
+  SVC_REPLY = 19,
 };
 
 #pragma pack(push, 1)
@@ -108,6 +120,22 @@ struct ChunkHead {
   uint32_t mid;
   uint8_t flags;
   uint32_t total;
+};
+#pragma pack(pop)
+#pragma pack(push, 1)
+struct PartHead {
+  uint32_t mid;
+  uint8_t kind, last;
+  uint32_t total;
+};
+struct CallHead {
+  uint32_t id;
+  double ts;
+  uint64_t call;
+};
+struct DoneHead {
+  uint64_t call;
+  uint8_t ok;
 };
 #pragma pack(pop)
 static_assert(sizeof(DataHead) == 20, "DataHead must be 20 bytes");
@@ -441,13 +469,21 @@ bool valid_name(const std::string& n) {
 /// package/msg/Type
 bool valid_type(const std::string& t) {
   auto a = t.find("/msg/");
-  if (a == std::string::npos || a == 0 || a + 5 >= t.size() || t.size() > 256) return false;
+  size_t skip = 5;
+  if (a == std::string::npos) {
+    // What an action tells while it runs is a message, too.
+    const std::string end = "_FeedbackMessage";
+    a = t.find("/action/");
+    skip = 8;
+    if (t.size() < end.size() || t.compare(t.size() - end.size(), end.size(), end) != 0) return false;
+  }
+  if (a == std::string::npos || a == 0 || a + skip >= t.size() || t.size() > 256) return false;
   auto word = [](const std::string& w) {
     if (!std::isalpha(static_cast<unsigned char>(w[0]))) return false;
     return std::all_of(w.begin(), w.end(),
                        [](unsigned char c) { return std::isalnum(c) || c == '_'; });
   };
-  return word(t.substr(0, a)) && word(t.substr(a + 5));
+  return word(t.substr(0, a)) && word(t.substr(a + skip));
 }
 
 /// The big ones: the same words as in relay.py.
@@ -838,6 +874,157 @@ bool is_probe_topic(const std::string& name, bool to_robot) {
          name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+/// Services, actions and nodes (their parameters) the user named with --call.
+/// Both ends keep to it.
+std::unordered_set<std::string> g_call;
+
+/// Whose service `name` is, if it may be called: 1 a service of that name, 2
+/// of an action, 3 a parameter service. `owner`: the name the user gave.
+int permitted(const std::string& name, std::string& owner) {
+  if (g_call.count(name)) {
+    owner = name;
+    return 1;
+  }
+  auto cut = [&](const std::string& tail) {
+    if (name.size() <= tail.size() || name.compare(name.size() - tail.size(), tail.size(), tail) != 0) return false;
+    owner = name.substr(0, name.size() - tail.size());
+    return g_call.count(owner) > 0;
+  };
+  for (const char* t : {"/_action/send_goal", "/_action/cancel_goal", "/_action/get_result"}) {
+    if (cut(t)) return 2;
+  }
+  for (const char* t : {"/get_parameters", "/set_parameters", "/list_parameters", "/describe_parameters", "/get_parameter_types", "/set_parameters_atomically"}) {
+    if (cut(t)) return 3;
+  }
+  return 0;
+}
+
+/// What a permitted action reports: only from the robot to here.
+bool is_action_topic(const std::string& name) {
+  for (const std::string t : {"/_action/feedback", "/_action/status"}) {
+    if (name.size() > t.size() && name.compare(name.size() - t.size(), t.size(), t) == 0) return g_call.count(name.substr(0, name.size() - t.size())) > 0;
+  }
+  return false;
+}
+
+/// package/srv/Type or package/action/Type_SendGoal
+bool valid_service_type(const std::string& t) {
+  auto a = t.find('/'), b = t.rfind('/');
+  if (t.size() > 256 || a == std::string::npos || a == 0 || b <= a || b + 1 >= t.size()) return false;
+  auto kind = t.substr(a + 1, b - a - 1);
+  auto word = [](const std::string& w) { return std::isalpha(static_cast<unsigned char>(w[0])) && std::all_of(w.begin(), w.end(), [](unsigned char c) { return std::isalnum(c) || c == '_'; }); };
+  return (kind == "srv" || kind == "action") && word(t.substr(0, a)) && word(t.substr(b + 1));
+}
+
+using Library = std::shared_ptr<rcpputils::SharedLibrary>;
+
+/// One half of a service, a request or an answer, as a plain message.
+class Half {
+ public:
+  using Memory = std::unique_ptr<void, std::function<void(void*)>>;
+  Half() = default;
+  Half(const std::string& type, const Library& intro_lib, const Library& lib) {
+#if RCLCPP_VERSION_GTE(28, 0, 0)
+    auto* t = rclcpp::get_message_typesupport_handle(type, "rosidl_typesupport_introspection_cpp", *intro_lib);
+    ts_ = rclcpp::get_message_typesupport_handle(type, "rosidl_typesupport_cpp", *lib);
+#else
+    auto* t = rclcpp::get_typesupport_handle(type, "rosidl_typesupport_introspection_cpp", *intro_lib);
+    ts_ = rclcpp::get_typesupport_handle(type, "rosidl_typesupport_cpp", *lib);
+#endif
+    m_ = static_cast<const intro::MessageMembers*>(t->data);
+  }
+  Memory make() const {
+    void* p = ::operator new(m_->size_of_, std::align_val_t(64));
+    m_->init_function(p, rosidl_runtime_cpp::MessageInitialization::ALL);
+    auto fini = m_->fini_function;
+    return Memory(p, [fini](void* x) {
+      fini(x);
+      ::operator delete(x, std::align_val_t(64));
+    });
+  }
+  bool write(const void* msg, std::vector<uint8_t>& out) const {
+    rclcpp::SerializedMessage s;
+    if (rmw_serialize(msg, ts_, &s.get_rcl_serialized_message()) != RMW_RET_OK) {
+      rmw_reset_error();
+      return false;
+    }
+    const auto& r = s.get_rcl_serialized_message();
+    out.insert(out.end(), r.buffer, r.buffer + r.buffer_length);
+    return true;
+  }
+  /// The bytes come from the other end: anything may be wrong with them.
+  bool read(const uint8_t* b, size_t n, void* msg) const {
+    if (n < 4) return false;
+    rclcpp::SerializedMessage s(n);
+    std::memcpy(s.get_rcl_serialized_message().buffer, b, n);
+    s.get_rcl_serialized_message().buffer_length = n;
+    try {
+      if (rmw_deserialize(&s.get_rcl_serialized_message(), ts_, msg) == RMW_RET_OK) return true;
+      rmw_reset_error();
+    } catch (const std::exception&) {
+    }
+    return false;
+  }
+
+ private:
+  const rosidl_message_type_support_t* ts_ = nullptr;
+  const intro::MessageMembers* m_ = nullptr;
+};
+
+/// A service whose type is known only by name. rclcpp has none that works in
+/// Humble; these are rcl's own calls, asked in every turn of the loop.
+struct ServiceType {
+  Library intro_lib, lib;
+  const rosidl_service_type_support_t* ts = nullptr;
+  Half request, answer;
+  explicit ServiceType(const std::string& type) {
+    intro_lib = rclcpp::get_typesupport_library(type, "rosidl_typesupport_introspection_cpp");
+    lib = rclcpp::get_typesupport_library(type, "rosidl_typesupport_cpp");
+    std::string s = "rosidl_typesupport_cpp__get_service_type_support_handle__";
+    for (char c : type) s += c == '/' ? std::string("__") : std::string(1, c);
+    using Get = const rosidl_service_type_support_t* (*)();
+    ts = reinterpret_cast<Get>(lib->get_symbol(s))();
+    request = Half(type + "_Request", intro_lib, lib);
+    answer = Half(type + "_Response", intro_lib, lib);
+  }
+};
+
+struct Service {
+  uint32_t id = 0;
+  std::string name, type;
+  std::unique_ptr<ServiceType> t;
+  rclcpp::Node::SharedPtr node;
+  rcl_service_t server = rcl_get_zero_initialized_service();
+  rcl_client_t client = rcl_get_zero_initialized_client();
+  bool serves = false, calls = false;
+  std::map<int64_t, uint64_t> asked;              // robot: the request's number -> call
+  std::map<uint64_t, rmw_request_id_t> open;      // here: call -> who asked
+
+  rcl_node_t* handle() const { return node->get_node_base_interface()->get_rcl_node_handle(); }
+  Service(rclcpp::Node::SharedPtr n, uint32_t i, const std::string& nm, const std::string& ty, bool here) : id(i), name(nm), type(ty), t(new ServiceType(ty)), node(std::move(n)) {
+    rcl_ret_t r;
+    if (here) {
+      auto o = rcl_service_get_default_options();
+      r = rcl_service_init(&server, handle(), t->ts, name.c_str(), &o);
+      serves = r == RCL_RET_OK;
+    } else {
+      auto o = rcl_client_get_default_options();
+      r = rcl_client_init(&client, handle(), t->ts, name.c_str(), &o);
+      calls = r == RCL_RET_OK;
+    }
+    if (r != RCL_RET_OK) {
+      rcl_reset_error();
+      throw std::runtime_error("cannot create " + name);
+    }
+  }
+  Service(const Service&) = delete;
+  Service& operator=(const Service&) = delete;
+  ~Service() {
+    if (serves && rcl_service_fini(&server, handle()) != RCL_RET_OK) rcl_reset_error();
+    if (calls && rcl_client_fini(&client, handle()) != RCL_RET_OK) rcl_reset_error();
+  }
+};
+
 bool is_ordinary(const std::string& name, const std::unordered_set<std::string>& send_set) {
   if (send_set.count(name) || name == "/rosout" || name == "/parameter_events") return false;
   size_t pos = 0;
@@ -852,7 +1039,7 @@ bool is_ordinary(const std::string& name, const std::unordered_set<std::string>&
 
 bool is_carried(const std::string& name, bool to_robot, const std::unordered_set<std::string>& send_set) {
   if (name.rfind("/lablink_probe_", 0) == 0) return is_probe_topic(name, to_robot);
-  return to_robot ? (send_set.count(name) > 0) : is_ordinary(name, send_set);
+  return to_robot ? (send_set.count(name) > 0) : is_ordinary(name, send_set) || is_action_topic(name);
 }
 
 struct QueuedMsg {
@@ -897,6 +1084,24 @@ class Sender {
     }
     // Not under the lock: the last words read the counts.
     die("the other end does not read");
+  }
+
+  /// A call or an answer. In pieces, so that a map does not hold up a scan.
+  bool put_service(FrameKind kind, const std::vector<uint8_t>& body) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (body.size() > MAX_FRAME || svc_bytes_ + body.size() > MAX_SVC_QUEUE) return false;
+    uint32_t mid = ++svc_seq_;
+    for (size_t off = 0; off < body.size(); off += CHUNK_SIZE) {
+      size_t n = std::min(CHUNK_SIZE, body.size() - off);
+      PartHead h {mid, static_cast<uint8_t>(kind), static_cast<uint8_t>(off + n == body.size()), static_cast<uint32_t>(body.size())};
+      std::vector<uint8_t> b(sizeof(h) + n);
+      std::memcpy(b.data(), &h, sizeof(h));
+      std::memcpy(b.data() + sizeof(h), body.data() + off, n);
+      svc_bytes_ += b.size();
+      svc_q_.push_back(std::move(b));
+    }
+    cv_.notify_one();
+    return true;
   }
 
   /// Topic `id` is gone. Said after the rest of its message that is on its
@@ -1109,6 +1314,14 @@ class Sender {
       out_body = std::move(item.second);
       return true;
     }
+    svc_turn_ = !svc_turn_;
+    if (!svc_q_.empty() && (svc_turn_ || (total_bytes_ == 0 && !inflight_.active))) {
+      out_body = std::move(svc_q_.front());
+      svc_q_.pop_front();
+      svc_bytes_ -= out_body.size();
+      out_kind = SVC_PART;
+      return true;
+    }
     double now = mono_clock();
     for (auto& kv : topics_) {
       auto& t = kv.second;
@@ -1227,6 +1440,7 @@ class Sender {
       {
         std::unique_lock<std::mutex> lk(mu_);
         while (!next_frame(kind, body)) {
+          if (!svc_q_.empty()) continue;
           if (total_bytes_ > 0 || inflight_.active) {
             cv_.wait_for(lk, std::chrono::milliseconds(50));
           } else {
@@ -1254,6 +1468,10 @@ class Sender {
   uint64_t load_acked_ = 0, load_dropped_ = 0, unwanted_ = 0;
   std::deque<std::pair<FrameKind, std::vector<uint8_t>>> ctrl_q_;
   std::vector<std::pair<FrameKind, std::vector<uint8_t>>> later_;  // at most MAX_TOPICS of each
+  std::deque<std::vector<uint8_t>> svc_q_;
+  size_t svc_bytes_ = 0;
+  uint32_t svc_seq_ = 0;
+  bool svc_turn_ = false;
   std::unordered_map<uint32_t, TopicQueue> topics_;
   std::unordered_map<uint32_t, uint64_t> seq_;
   std::unordered_map<uint32_t, int> z_skip_;
@@ -1339,6 +1557,7 @@ int main(int argc, char** argv) {
   std::string hex = cfg.at("hex").str;
   double dead_s = cfg.at("dead_s").kind == Json::NUM ? cfg.at("dead_s").num : 10.0;
   auto send_set = cfg.at("send").strings();
+  g_call = cfg.at("call").strings();
 
   g_out_fd = ::dup(STDOUT_FILENO);
   ::dup2(STDERR_FILENO, STDOUT_FILENO);
@@ -1392,7 +1611,7 @@ int main(int argc, char** argv) {
       uint32_t n = 0;
       std::memcpy(&n, hdr, 4);
       auto kind = static_cast<FrameKind>(hdr[4]);
-      if (n > MAX_FRAME || (kind != DATA && kind != CHUNK && kind != DATA_Z && n > 4096)) {
+      if (n > MAX_FRAME || (kind != DATA && kind != CHUNK && kind != DATA_Z && kind != SVC_PART && n > 4096) || (kind == SVC_PART && n > CHUNK_SIZE + sizeof(PartHead))) {
         die("oversized frame");
       }
       std::vector<uint8_t> body(n);
@@ -1627,6 +1846,161 @@ int main(int argc, char** argv) {
     }
   };
 
+  std::map<uint32_t, std::unique_ptr<Service>> services;
+  std::map<std::string, rclcpp::Node::SharedPtr> mirrors;  // here: nodes whose parameters may be asked for
+  std::map<uint32_t, std::pair<uint8_t, std::vector<uint8_t>>> parts;
+  uint32_t next_service = 0;
+  uint64_t next_call = 0, calls_read = 0, calls_done = 0, calls_lost = 0;
+  std::unordered_set<uint64_t> unconfirmed;
+
+  // Here: programs ask. An old call is not a call, wherever it waited.
+  auto serve = [&](Service& s) {
+    for (int k = 0; k < 20; ++k) {
+      auto msg = s.t->request.make();
+      rmw_service_info_t info {};
+      if (rcl_take_request_with_info(&s.server, &info, msg.get()) != RCL_RET_OK) {
+        rcl_reset_error();
+        return;
+      }
+      calls_read++;
+      struct timespec w {};
+      clock_gettime(CLOCK_REALTIME, &w);
+      double age = info.source_timestamp > 0 ? std::max(0.0, static_cast<double>(w.tv_sec) + static_cast<double>(w.tv_nsec) * 1e-9 - static_cast<double>(info.source_timestamp) * 1e-9) : 0.0;
+      CallHead h {s.id, boot_clock() - age, ++next_call};
+      std::vector<uint8_t> b(sizeof(h));
+      std::memcpy(b.data(), &h, sizeof(h));
+      if (age > STALE_S || s.open.size() >= MAX_CALLS || !s.t->request.write(msg.get(), b) || !tx.put_service(SVC_CALL, b)) {
+        calls_lost++;
+        continue;
+      }
+      s.open[h.call] = info.request_id;
+      unconfirmed.insert(h.call);
+    }
+  };
+  // The robot: its servers answer.
+  auto answers = [&](Service& s) {
+    for (int k = 0; k < 20; ++k) {
+      auto msg = s.t->answer.make();
+      rmw_request_id_t id {};
+      if (rcl_take_response(&s.client, &id, msg.get()) != RCL_RET_OK) {
+        rcl_reset_error();
+        return;
+      }
+      auto it = s.asked.find(id.sequence_number);
+      if (it == s.asked.end()) continue;
+      CallHead h {s.id, boot_clock(), it->second};
+      s.asked.erase(it);
+      std::vector<uint8_t> b(sizeof(h));
+      std::memcpy(b.data(), &h, sizeof(h));
+      if (s.t->answer.write(msg.get(), b)) tx.put_service(SVC_REPLY, b);
+    }
+  };
+  auto service_frame = [&](uint8_t kind, const std::vector<uint8_t>& b) {
+    if (b.size() < sizeof(CallHead)) return;
+    CallHead h {};
+    std::memcpy(&h, b.data(), sizeof(h));
+    auto it = services.find(h.id);
+    if (kind == SVC_CALL && !here) {
+      bool ok = false;
+      std::string owner;
+      if (it != services.end() && permitted(it->second->name, owner) && age_late(h.ts) < STALE_S && it->second->asked.size() < MAX_CALLS) {
+        auto& s = *it->second;
+        auto msg = s.t->request.make();
+        int64_t n = 0;
+        if (s.t->request.read(b.data() + sizeof(h), b.size() - sizeof(h), msg.get())) {
+          ok = rcl_send_request(&s.client, msg.get(), &n) == RCL_RET_OK;
+          if (ok) s.asked[n] = h.call;
+          else rcl_reset_error();
+        }
+      }
+      DoneHead d {h.call, static_cast<uint8_t>(ok)};
+      std::vector<uint8_t> r(sizeof(d));
+      std::memcpy(r.data(), &d, sizeof(d));
+      tx.put_control(SVC_DONE, std::move(r));
+    } else if (kind == SVC_REPLY && here && it != services.end()) {
+      auto& s = *it->second;
+      auto who = s.open.find(h.call);
+      if (who == s.open.end()) return;
+      auto msg = s.t->answer.make();
+      if (s.t->answer.read(b.data() + sizeof(h), b.size() - sizeof(h), msg.get()) &&
+          rcl_send_response(&s.server, &who->second, msg.get()) != RCL_RET_OK) {
+        rcl_reset_error();
+      }
+      s.open.erase(who);
+    }
+  };
+  // The robot: what may be called and is there.
+  auto scan_services = [&] {
+    if (g_call.empty()) return;
+    auto seen = node->get_service_names_and_types();
+    for (auto it = services.begin(); it != services.end();) {
+      bool up = false;
+      if (rcl_service_server_is_available(it->second->handle(), &it->second->client, &up) != RCL_RET_OK) rcl_reset_error();
+      if (up || (stalls.dazed() && seen.count(it->second->name))) {
+        ++it;
+        continue;
+      }
+      std::vector<uint8_t> b(4);
+      std::memcpy(b.data(), &it->first, 4);
+      tx.put_control(SVC_GONE, std::move(b));
+      it = services.erase(it);
+    }
+    for (const auto& kv : seen) {
+      std::string owner;
+      if (services.size() >= MAX_SERVICES || kv.second.size() != 1 || !valid_name(kv.first) || !valid_service_type(kv.second[0])) continue;
+      int k = permitted(kv.first, owner);
+      if (!k || (k == 3 && kv.second[0].rfind("rcl_interfaces/srv/", 0) != 0)) continue;
+      if (std::any_of(services.begin(), services.end(), [&](const auto& s) { return s.second->name == kv.first; })) continue;
+      try {
+        auto s = std::make_unique<Service>(node, ++next_service, kv.first, kv.second[0], false);
+        bool up = false;
+        if (rcl_service_server_is_available(s->handle(), &s->client, &up) != RCL_RET_OK) rcl_reset_error();
+        if (!up) continue;  // next time
+        std::string o = "[" + std::to_string(s->id) + "," + json_str(s->name) + "," + json_str(s->type) + "," +
+                        json_str(layout(s->type + "_Request") + layout(s->type + "_Response")) + "]";
+        tx.put_control(SVC_OFFER, std::vector<uint8_t>(o.begin(), o.end()));
+        services[s->id] = std::move(s);
+      } catch (const std::exception&) {
+        if (skipped.size() < 50) skipped.insert(kv.second[0]);
+      }
+    }
+  };
+  auto offered = [&](const Json& o) {
+    if (o.arr.size() < 4 || o.arr[0].kind != Json::NUM || services.size() >= MAX_SERVICES) return;
+    uint32_t id = static_cast<uint32_t>(o.arr[0].whole());
+    const std::string &name = o.arr[1].str, &ty = o.arr[2].str;
+    std::string owner;
+    int k = valid_name(name) && valid_service_type(ty) ? permitted(name, owner) : 0;
+    if (!k || services.count(id)) return;
+    auto ours = layout(ty + "_Request") + layout(ty + "_Response");
+    if (ours.size() == 32 && o.arr[3].str.size() == 32 && ours != o.arr[3].str) {
+      if (differs.size() < 50) differs.insert(ty);
+      return;
+    }
+    // One robot must not answer for another.
+    if (node->get_service_names_and_types().count(name)) {
+      conflicts.insert(name);
+      return;
+    }
+    try {
+      auto on = node;
+      if (k == 3) {
+        // `ros2 param` looks for the node before it asks: one of its name.
+        auto& m = mirrors[owner];
+        if (!m) {
+          auto cut = owner.rfind('/');
+          rclcpp::NodeOptions x;
+          x.enable_rosout(false).start_parameter_services(false).start_parameter_event_publisher(false).use_global_arguments(false);
+          m = std::make_shared<rclcpp::Node>(owner.substr(cut + 1), cut ? owner.substr(0, cut) : "/", x);
+        }
+        on = m;
+      }
+      services[id] = std::make_unique<Service>(on, id, name, ty, true);
+    } catch (const std::exception&) {
+      if (skipped.size() < 50) skipped.insert(ty);
+    }
+  };
+
   auto process_inbox = [&] {
     while (true) {
       FrameKind kind = DATA;
@@ -1687,6 +2061,36 @@ int main(int argc, char** argv) {
           imports[id] = {name, pub, false, tl, 0, ty, nullptr, be};
         } catch (const std::exception&) {
           if (skipped.size() < 50) skipped.insert(ty);
+        }
+      } else if (kind == SVC_OFFER && here) {
+        Json o;
+        if (JsonParser::parse(std::string(b.begin(), b.end()), o)) offered(o);
+      } else if (kind == SVC_GONE && here && b.size() == 4) {
+        uint32_t id = 0;
+        std::memcpy(&id, b.data(), 4);
+        services.erase(id);
+        for (auto m = mirrors.begin(); m != mirrors.end();) {
+          bool used = std::any_of(services.begin(), services.end(), [&](const auto& s) { return s.second->node == m->second; });
+          m = used ? std::next(m) : mirrors.erase(m);
+        }
+      } else if (kind == SVC_DONE && here && b.size() == sizeof(DoneHead)) {
+        DoneHead d {};
+        std::memcpy(&d, b.data(), sizeof(d));
+        if (unconfirmed.erase(d.call)) (d.ok ? calls_done : calls_lost)++;
+      } else if (kind == SVC_PART && b.size() >= sizeof(PartHead)) {
+        PartHead h {};
+        std::memcpy(&h, b.data(), sizeof(h));
+        if (h.total > MAX_FRAME) die("oversized frame");
+        if (parts.size() > 8 && !parts.count(h.mid)) parts.clear();
+        auto& p = parts[h.mid];
+        p.first = h.kind;
+        p.second.insert(p.second.end(), b.begin() + sizeof(h), b.end());
+        if (p.second.size() > h.total) {
+          parts.erase(h.mid);
+        } else if (h.last) {
+          auto whole = std::move(p);
+          parts.erase(h.mid);
+          if (whole.second.size() == h.total) service_frame(whole.first, whole.second);
         }
       } else if (kind == MISSING && here) {
         Json m;
@@ -1941,8 +2345,9 @@ int main(int argc, char** argv) {
       << ",\"lost_before\":" << t.lost() + far("lost") << ",\"lost_link\":" << st.lost + link << ",\"lost_late\":" << late_count
       << ",\"delayed\":" << far("delayed") << ",\"reordered\":" << t.reordered + far("reordered")
       << ",\"duplicates\":" << doubled_count + t.doubled + far("doubled") << ",\"unknown\":" << t.unsure + far("unsure")
-      << ",\"commands_read\":" << st.read << ",\"commands_confirmed\":" << st.confirmed
-      << ",\"commands_lost\":" << st.lost + st.refused + t.lost() << ",\"commands_pending\":" << (st.read > known ? st.read - known : 0)
+      << ",\"services\":" << services.size()
+              << ",\"commands_read\":" << st.read + calls_read << ",\"commands_confirmed\":" << st.confirmed + calls_done
+      << ",\"commands_lost\":" << st.lost + st.refused + t.lost() + calls_lost << ",\"commands_pending\":" << (st.read > known ? st.read - known : 0) + unconfirmed.size()
       << ",\"commands_unknown\":" << t.unsure << ",\"uncounted\":" << list(open, 4) << ",\"open\":" << waiting + far("open")
       << ",\"silent_ms\":" << static_cast<uint64_t>(std::max(0.0, mono_clock() - last_rx.load()) * 1000)
       << ",\"rate_bps\":" << far("rate_bps") << ",\"link_full\":" << (remote.at("full").truth() || late_count > was_late ? "true" : "false")
@@ -1961,6 +2366,8 @@ int main(int argc, char** argv) {
   }
 
   g_close = [&] {
+    services.clear();
+    mirrors.clear();
     leaving.clear();
     imports.clear();
     offers.clear();
@@ -2016,6 +2423,7 @@ int main(int argc, char** argv) {
     // few for a joint state at 1 kHz.
     ex.spin_all(std::chrono::milliseconds(5));
     process_inbox();
+    for (auto& kv : services) here ? serve(*kv.second) : answers(*kv.second);
     ack_now();
     end_if_asked();
     double now = mono_clock();
@@ -2034,6 +2442,7 @@ int main(int argc, char** argv) {
     if (now - t_scan >= 0.25) {
       t_scan = now;
       scan();
+      if (!here) scan_services();
     }
     if (now - t_want >= 0.1) {
       t_want = now;

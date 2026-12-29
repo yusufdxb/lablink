@@ -682,7 +682,7 @@ pub fn relay_candidates(
             needs.push(Permission::Relay);
             let setup = setup_of(f, &ch.runtime, &ch.distro);
             let mut limits = ch.limits;
-            limits.push("relayed through the SSH session: topics only, no services, actions, parameters or node names".into());
+            limits.push("relayed through the SSH session: topics, and only the services, actions and parameters you name with --call; no node names".into());
             Candidate {
                 spec: EnvSpec {
                     distro: ch.distro,

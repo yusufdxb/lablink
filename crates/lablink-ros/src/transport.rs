@@ -139,7 +139,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn requested(&self, p: &Profile) -> Requested {
-        let limited = !p.send.is_empty();
+        let limited = !p.send.is_empty() || !p.call.is_empty();
         let r = |mode, source| Requested {
             mode,
             source,
@@ -264,8 +264,8 @@ impl Profile {
     /// Why DDS is no way for this connection, and what the choice is.
     pub fn limit_text(&self) -> String {
         format!(
-            "commands to the robot are limited to {}, and only the relay can keep that limit: with native DDS every ROS program here can send anything. Keep the limit with `lablink ros connect {d} --mode relay --allow relay`, or give it up with `lablink ros connect {d} --send none`",
-            self.send.join(", "),
+            "commands to the robot are limited to {}, and only the relay can keep that limit: with native DDS every ROS program here can send anything. Keep the limit with `lablink ros connect {d} --mode relay --allow relay`, or give it up with `lablink ros connect {d} --send none --call none`",
+            self.send.iter().chain(&self.call).cloned().collect::<Vec<_>>().join(", "),
             d = self.device
         )
     }

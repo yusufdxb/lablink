@@ -223,6 +223,10 @@ pub struct Profile {
     /// Topics a relay carries to the robot. Empty unless the user names some.
     #[serde(default)]
     pub send: Vec<String>,
+    /// Services, actions and nodes (their parameters) a relay lets programs
+    /// here call. Empty unless the user names some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call: Vec<String>,
     /// What a relay leaves out to save bandwidth.
     #[serde(default)]
     pub shape: Shape,
@@ -284,6 +288,7 @@ impl Profile {
             watch: vec![],
             send: vec![],
             shape: Shape::default(),
+            call: vec![],
             source: Chosen::default(),
             prefer_relay: false,
             mode: None,
@@ -427,6 +432,7 @@ impl Profile {
             spec: v.spec.clone(),
             robot: v.robot.clone()?,
             send: self.send.clone(),
+            call: self.call.clone(),
             shape: self.shape.clone(),
             robot_arch: v.robot_arch.clone(),
         })

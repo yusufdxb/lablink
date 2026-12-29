@@ -1269,6 +1269,17 @@ pub fn relay_types(device: &str, s: &crate::relay::Status) -> Vec<Cause> {
 /// Causes seen in (or explaining the lack of) a delivery probe.
 /// `same_distro`: both ends ran the same distribution, so the robot's nodes
 /// must be visible; between distributions they never are.
+/// The finding: nodes the source sees do not run on it.
+pub const ELSEWHERE: &str = "nodes-elsewhere";
+
+/// A workstation that a robot is connected to: it runs no nodes itself, and
+/// still there are nodes in its domain.
+fn nodes_elsewhere(f: &Facts, d: &Delivery) -> bool {
+    f.robot.domains_in_use().is_empty()
+        && f.robot.unreadable_processes == 0
+        && !d.robot.real_nodes().is_empty()
+}
+
 pub fn delivery_causes(
     f: &Facts,
     same_distro: bool,
@@ -1400,7 +1411,17 @@ pub fn delivery_causes(
         }
         (true, true) => {}
     }
-    if d.graph_visible() == Some(false) {
+    if d.graph_visible() == Some(false) && same_distro && nodes_elsewhere(f, d) {
+        let c = out.add(
+            Code::GraphHidden,
+            Side::Between,
+            true,
+            format!("{dev} gets its ROS data from another computer, which does not reach this one"),
+        );
+        c.finding = Some(ELSEWHERE.into());
+        c.hint = Some(format!("DDS goes from node to node, and those nodes are on a network only {dev} is on. The relay passes on what {dev} receives: `--allow relay`."));
+        c.evidence = d.robot.real_nodes().iter().take(6).map(|n| n.to_string()).collect();
+    } else if d.graph_visible() == Some(false) {
         let c = out.add(
             Code::GraphHidden,
             Side::Between,

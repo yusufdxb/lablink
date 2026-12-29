@@ -1,0 +1,17 @@
+# A student's new laptop: Ubuntu with ROS 2 from packages, a desktop session,
+# no LabLink. The tools at the end only drive and photograph the screen.
+ARG DISTRO=humble
+FROM ros:${DISTRO}-ros-base
+ENV DEBIAN_FRONTEND=noninteractive
+RUN for i in 1 2 3; do apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus dbus-user-session sudo bash-completion \
+      ca-certificates iproute2 iputils-ping procps libgl1-mesa-dri openssh-client xterm \
+      xvfb xdotool x11-apps python3-gi gir1.2-atspi-2.0 at-spi2-core libglib2.0-bin && break; sleep 5; done \
+ && rm -rf /var/lib/apt/lists/*_Packages* && (userdel -r ubuntu 2>/dev/null || true) && useradd -m -u 1000 -s /bin/bash tester \
+ && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/tester \
+ && (systemctl mask getty.target console-getty.service 2>/dev/null || true) \
+ && ln -sf /dev/null /etc/systemd/system/systemd-binfmt.service \
+ && ln -sf /dev/null /etc/systemd/system/proc-sys-fs-binfmt_misc.automount \
+ && ln -sf /dev/null /etc/systemd/system/proc-sys-fs-binfmt_misc.mount
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT []
+CMD ["/sbin/init"]

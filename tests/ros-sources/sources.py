@@ -8,9 +8,9 @@ Simulation, like ../ros-harness/run.py, whose two computers it uses: real
 OpenSSH, lablinkd, lablink and ROS 2 in containers. Data is confirmed with
 `ros2` itself, not with LabLink's own test.
 
-  tests/ros-sources/run.py [--build] --bin DIR [--jobs N] [--json FILE] [scenario ...]
+  tests/ros-sources/sources.py [--build] --bin DIR [--jobs N] [--json FILE] [scenario ...]
 """
-import argparse, concurrent.futures as cf, json, shutil, subprocess, sys, time
+import argparse, concurrent.futures as cf, fcntl, json, shutil, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,6 +40,9 @@ class Source(World):
         self.box, self.far = f"{self.rb}-box", f"{self.rb}-far"
 
     def extra(self, container):
+        return ["-v", f"{HERE}:/t:ro"] + self.engine(container)
+
+    def engine(self, container):
         # The engine of the source's own containers (shim-docker shows no others).
         if container != self.rb or not (self.inner and self.access):
             return []
@@ -135,6 +138,7 @@ def gateway(w, c):
     c.ok("the gateway itself has the data", "data: hi" in seen, seen)
     v = w.ros("connect", "robot")
     c.ok("S3 without a choice: data arrives or no connection is claimed", data(w, c, v) or v["state"] not in WORKS, short(v))
+    c.ok("S3 says why, and what helps", "another computer" in v["summary"] and any(n["permission"] == "relay" for n in v["needs"]), short(v))
     v = w.ros("connect", "robot", "--mode", "auto", "--allow", "relay")
     c.ok("S3 automatic: data arrives", data(w, c, v), short(v))
     v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay")
@@ -195,6 +199,88 @@ def other_distro_relay_jazzy(w, c):
     c.ok("data arrives without installing anything", data(w, c, v), short(v))
 
 
+def called(w, env="", distro="humble"):
+    """A server on the source, and what calls it carried out."""
+    w.on(w.rb, f"exec env {D(w)} {env} bash -c '. /opt/ros/{distro}/setup.bash; exec python3 /t/server.py >>/tmp/server.log 2>&1'", detach=True)
+    time.sleep(3)
+    return lambda: w.on(w.rb, "cat /tmp/server.log", check=False).stdout
+
+
+def calls(w, c, distro, env=""):
+    """R2, R3, R4"""
+    log = called(w, env, distro)
+    ros = lambda *a, t=30: (lambda r: r.stdout + r.stderr)(w.ll("ros", "exec", "robot", "--", "timeout", str(t), "ros2", *a, check=False))
+    v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay")
+    c.ok("connected", v["state"] == "limited", short(v)); time.sleep(1)
+    c.ok("R3 by default no service of the source is there", "/arm" not in ros("service", "list", "--no-daemon", "--spin-time", "3"))
+    v = w.ros("connect", "robot", "--call", "/arm", "--call", "/fibonacci", "--call", "/robot_server")
+    c.ok("connected with calls", v["state"] == "limited", short(v)); time.sleep(2)
+    ls = ros("service", "list", "--no-daemon", "--spin-time", "3")
+    c.ok("R2 the permitted one is, the other is not", "/arm" in ls and "/shutdown" not in ls, ls)
+    o = ros("service", "call", "/arm", "std_srvs/srv/SetBool", "{data: true}"); c.ok("R2 a service answers", "arm True" in o and log().count("CALL True") == 1, o + log())
+    o = ros("param", "get", "/robot_server", "speed"); c.ok("R2 a parameter is read", "5" in o, o)
+    o = ros("param", "set", "/robot_server", "speed", "7"); o2 = ros("param", "get", "/robot_server", "speed"); c.ok("R2 and set", "7" in o2, o + o2)
+    o = ros("action", "send_goal", "--feedback", "/fibonacci", "example_interfaces/action/Fibonacci", "{order: 5}")
+    c.ok("R2 a goal: feedback and result", "Feedback" in o and "SUCCEEDED" in o and "8" in o.split("Result")[-1] and log().count("GOAL 5") == 1, o[-700:] + log())
+    o = w.ll("ros", "exec", "robot", "--", "timeout", "40", "python3", "/t/cancel.py", check=False)
+    c.ok("R2 a client cancels its goal and hears so", "canceling 1 ended True" in o.stdout and "CANCELED" in log(), (o.stdout + o.stderr)[-500:] + log())
+    ros("service", "call", "/shutdown", "std_srvs/srv/SetBool", "{data: true}", t=5); c.ok("R3 what was not named is never called", "FORBIDDEN" not in log(), log())
+    # The path stands still for 4 s while a program calls: too old, and refused.
+    n = log().count("CALL True")
+    w.block(w.rb, "-I INPUT -p tcp --dport 22 -j DROP"); t = time.time()
+    w.on(w.ws, "/ll/lablink ros exec robot -- timeout 9 ros2 service call /arm std_srvs/srv/SetBool '{data: true}' >/tmp/late.log 2>&1", detach=True)
+    time.sleep(5); w.block(w.rb, "-D INPUT -p tcp --dport 22 -j DROP"); time.sleep(9)
+    c.ok("R4 a call from before the path came back is not carried out", log().count("CALL True") == n, log())
+    # The session is killed while a call is under way: never sent again.
+    time.sleep(3); n = log().count("GOAL 9")
+    w.on(w.ws, "/ll/lablink ros exec robot -- timeout 12 ros2 action send_goal /fibonacci example_interfaces/action/Fibonacci '{order: 9}' >/tmp/cut.log 2>&1", detach=True)
+    for _ in range(80):
+        if log().count("GOAL 9") > n: break
+        time.sleep(0.1)
+    w.on(w.ws, "pkill -f '[s]sh .*lablink'", check=False); time.sleep(9)
+    c.ok("R4 a goal under way when the session broke is there once", log().count("GOAL 9") == n + 1, log())
+    s = w.ros("status", "robot")["connections"][0]
+    c.ok("R4 the refused call is reported", s["relay"]["commands_lost"] + s["relay"]["commands_unknown"] > 0, json.dumps(s["relay"])[:600])
+    v = w.ros("connect", "robot", "--call", "none"); time.sleep(2)
+    c.ok("withdrawn: nothing can be called", "/arm" not in ros("service", "list", "--no-daemon", "--spin-time", "3"))
+
+
+@scenario()
+def calls_humble(w, c):
+    calls(w, c, "humble")
+
+
+@scenario(ws="jazzy", robot="jazzy")
+def calls_jazzy_cyclone(w, c):
+    calls(w, c, "jazzy", f"RMW_IMPLEMENTATION={CYC}")
+
+
+@scenario(ws="humble", robot="jazzy")
+def calls_mixed(w, c):
+    calls(w, c, "jazzy")
+
+
+@scenario()
+def calls_by_dds(w, c):
+    """R1"""
+    log = called(w)
+    v = w.ros("connect", "robot", "--mode", "dds"); c.ok("connected by DDS", v["state"] == "connected", short(v))
+    ros = lambda *a: (lambda r: r.stdout + r.stderr)(w.ll("ros", "exec", "robot", "--", "timeout", "30", "ros2", *a, check=False))
+    o = ros("service", "call", "/arm", "std_srvs/srv/SetBool", "{data: true}"); c.ok("R1 service", "arm True" in o, o)
+    o = ros("param", "get", "/robot_server", "speed"); c.ok("R1 parameter", "5" in o, o)
+    o = ros("action", "send_goal", "--feedback", "/fibonacci", "example_interfaces/action/Fibonacci", "{order: 5}"); c.ok("R1 action", "SUCCEEDED" in o and "Feedback" in o, o[-500:])
+
+
+@scenario(ws="jazzy", robot="jazzy")
+def cancel_by_ctrl_c(w, c):
+    """Not a criterion: `ros2 action send_goal` of Jazzy ends without waiting for
+    its cancel request to be sent. How often does it get through?"""
+    log = called(w, f"RMW_IMPLEMENTATION={CYC}", "jazzy"); w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--call", "/fibonacci"); time.sleep(2)
+    for _ in range(6): w.on(w.ws, "/ll/lablink ros exec robot -- timeout -s INT 5 ros2 action send_goal /fibonacci example_interfaces/action/Fibonacci '{order: 60}' >/dev/null 2>&1", check=False)
+    time.sleep(1); print("by relay:", log().count("CANCELED"), "of", log().count("GOAL 60"), flush=True)
+    c.ok("ran", log().count("GOAL 60") == 6, log())
+
+
 def run_one(name, idx, bins):
     f, kw = SCENARIOS[name]
     c, t = Case(), time.time()
@@ -214,6 +300,7 @@ def main():
     a = a.parse_args()
     if a.build:
         sh("docker", "build", "-q", "-f", str(HERE / "Dockerfile.none"), "-t", "lablink-ros-harness:none", str(HERE), timeout=1800)
+    lock = open("/tmp/llsrc.lock", "w"); fcntl.flock(lock, fcntl.LOCK_EX)  # one run at a time: they share names
     order = list(SCENARIOS); names = a.scenarios or order; bad = 0; out = {}
     with cf.ThreadPoolExecutor(a.jobs) as ex:
         for f in cf.as_completed([ex.submit(run_one, n, order.index(n) + 1, a.bin) for n in names]):

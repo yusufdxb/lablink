@@ -17,7 +17,7 @@ use lablink_ros::engine::{ConnectOptions, Diagnosis, Engine, Proposal, Tested};
 use lablink_ros::plan::Permission;
 use lablink_ros::redact::redact_secrets;
 use lablink_ros::relay::SshRelay;
-use lablink_ros::store::{Ends, Profile, State, Store};
+use lablink_ros::store::{Chosen, Ends, Profile, State, Store};
 use lablink_ros::transport::{
     self, Configuration, Effective, Flow, Mode, Report, Settings, Source,
 };
@@ -64,6 +64,10 @@ pub enum Cmd {
         /// Topics a relay may carry to the robot from now on; `None`: as
         /// before, and nothing unless the person ever named one.
         send: Option<Vec<String>>,
+        /// The same for services, actions and nodes (their parameters).
+        call: Option<Vec<String>>,
+        /// Another ROS system on that device from now on.
+        source: Option<Chosen>,
         /// Given up: DDS may take a relay's place.
         open: bool,
     },
@@ -147,10 +151,18 @@ pub fn execute(socket: &Path, cmd: Cmd, send: &(dyn Fn(Event) + Sync)) {
             topics,
             mode,
             send: to_robot,
+            call,
+            source,
             open,
         } => Some(at(&device).and_then(|at| {
-            if topics.is_some() || mode.is_some() || to_robot.is_some() {
+            if topics.is_some() || mode.is_some() || to_robot.is_some() || source.is_some() {
                 engine.configure(&at, |p| {
+                    if let Some(l) = call {
+                        p.call = l;
+                    }
+                    if let Some(x) = source {
+                        p.source = x;
+                    }
                     if let Some(l) = to_robot {
                         p.send = l;
                     }
@@ -330,6 +342,7 @@ type Made = (String, Option<u64>);
 /// The dialog in which topics are named that may go to the robot.
 struct Forwarding {
     text: String,
+    calls: String,
     understood: bool,
 }
 
@@ -372,6 +385,11 @@ pub struct RosPanel {
     /// runs one connect, and that one may need another approval as well.
     given: Option<(String, Vec<Permission>)>,
     forwarding: Option<Forwarding>,
+    /// What programs here may call, on its way from the dialog to the engine.
+    call: Vec<String>,
+    /// Which ROS system on the device, for `topics_for`; empty: LabLink finds it.
+    domain: String,
+    container: String,
     /// Asked whether commands shall be limited, which only a relay can.
     confirm_limit: bool,
     /// Asked whether a direct connection, which holds no command back, shall
@@ -385,6 +403,31 @@ pub struct RosPanel {
     envs: Option<Vec<EnvRow>>,
     /// Asked whether this one shall be removed.
     confirm_remove: Option<String>,
+}
+
+/// All that programs here may send to the robot or call there.
+fn named_for(p: &Profile) -> String {
+    let v: Vec<&str> = p.send.iter().chain(&p.call).map(String::as_str).collect();
+    v.join(", ")
+}
+
+/// What was typed under "ROS on the device". What is no domain is none.
+fn chosen(domain: &str, container: &str) -> Chosen {
+    let c = container.trim();
+    Chosen {
+        domain: domain.trim().parse().ok().filter(|d| *d <= 232),
+        container: Some(c.to_string())
+            .filter(|c| lablink_ros::script::Container::valid_name(c)),
+    }
+}
+
+/// Whether the robot's own data arrives, for the row of that name.
+fn data(p: Option<&Profile>, works: bool) -> (&'static str, Level) {
+    match p.filter(|_| works).and_then(|p| p.flow.as_ref()) {
+        Some(f) if f.live => ("Live", Level::Good),
+        Some(_) => ("Connected, nothing sent yet", Level::Warn),
+        None => ("None", Level::Neutral),
+    }
 }
 
 /// The state in words and its color. An old success is not shown as one.
@@ -722,6 +765,9 @@ impl RosPanel {
                 .map(|p| p.watch.join(" "))
                 .unwrap_or_default();
             self.mode = initial_mode(profile.as_ref(), &self.settings, &id);
+            let source = profile.as_ref().map(|p| p.source.clone()).unwrap_or_default();
+            self.domain = source.domain.map(|d| d.to_string()).unwrap_or_default();
+            self.container = source.container.unwrap_or_default();
             self.topics_for = Some(id.clone());
             self.confirm_disconnect = false;
             self.confirm_limit = false;
@@ -779,6 +825,11 @@ impl RosPanel {
                 short_explain(self.mode).unwrap_or_default()
             };
             let name = self.mode_text(&id, self.mode);
+            kit::setting(ui, "ROS data", "", |ui| {
+                let (word, level) = data(p, works && !working);
+                kit::pill(ui, level, word);
+            });
+            kit::divider(ui);
             kit::setting(ui, "Connection mode", about, |ui| {
                 ui.label(name);
             });
@@ -944,6 +995,8 @@ impl RosPanel {
         self.given = None;
         let topics = self.topic_list();
         let mode = (self.mode != stored).then_some(self.mode);
+        let call = send.as_ref().map(|_| std::mem::take(&mut self.call));
+        let source = Some(chosen(&self.domain, &self.container));
         self.start(
             id,
             Cmd::Connect {
@@ -953,6 +1006,8 @@ impl RosPanel {
                 mode,
                 // Given up with the limit itself, and only in the dialog.
                 open: false,
+                call,
+                source,
                 send,
             },
         )
@@ -1045,12 +1100,12 @@ impl RosPanel {
                 });
                 kit::body(ui, plain);
                 if perm == Permission::Relay {
-                    let about = if p.send.is_empty() {
+                    let about = if !p.requested.limited {
                         "Topics from the robot only. Commands are not forwarded unless you allow them below.".to_string()
                     } else {
                         format!(
                             "From the robot, and to the robot what you allowed: {}",
-                            p.send.join(", ")
+                            named_for(p)
                         )
                     };
                     kit::small(ui, clean(&about));
@@ -1067,6 +1122,8 @@ impl RosPanel {
                             topics: None,
                             mode: None,
                             send: None,
+                            call: None,
+                            source: None,
                             open: false,
                         },
                     ));
@@ -1196,7 +1253,7 @@ impl RosPanel {
             p.is_some_and(|p| p.requested.limited),
             self.mode.or(p.and_then(|p| p.requested.mode)),
         );
-        let named = p.map(|p| p.send.len()).unwrap_or(0);
+        let named = p.map(|p| p.send.len() + p.call.len()).unwrap_or(0);
         ui.add_space(4.0);
         kit::card(ui, |ui| {
             ui.label(kit::title("What this connection may do"));
@@ -1235,11 +1292,11 @@ impl RosPanel {
                     format!(
                         "The relay carries {}: {}",
                         if named == 1 {
-                            "one topic"
+                            "one name"
                         } else {
-                            "these topics"
+                            "these"
                         },
-                        p.map(|p| p.send.join(", ")).unwrap_or_default()
+                        p.map(|p| named_for(p)).unwrap_or_default()
                     )
                 };
                 kit::setting(ui, "Send commands", &clean(&about), |ui| {
@@ -1252,6 +1309,7 @@ impl RosPanel {
                     if ui.add_enabled(can, b).clicked() {
                         self.forwarding = Some(Forwarding {
                             text: p.map(|p| p.send.join("\n")).unwrap_or_default(),
+                            calls: p.map(|p| p.call.join("\n")).unwrap_or_default(),
                             understood: false,
                         });
                     }
@@ -1291,7 +1349,7 @@ impl RosPanel {
             }
         }
         let stored = self.profiles.get(id).and_then(|p| p.mode);
-        let had = self.profiles.get(id).is_some_and(|p| !p.send.is_empty());
+        let had = self.profiles.get(id).is_some_and(|p| p.requested.limited);
         if let Some(mut f) = self.forwarding.take() {
             let mut close = false;
             let mut set: Option<Vec<String>> = None;
@@ -1299,12 +1357,13 @@ impl RosPanel {
                 kit::modal_title(
                     ui,
                     "Allow commands to the robot?",
-                    "Name each topic the relay may carry from this computer to the robot. Everything else stays blocked.",
+                    "Name what the relay may carry from this computer to the robot. Everything else stays blocked.",
                 );
+                kit::small(ui, "Topics");
                 ui.add(
                     egui::TextEdit::multiline(&mut f.text)
                         .hint_text("/goal_pose")
-                        .desired_rows(3)
+                        .desired_rows(2)
                         .margin(egui::Margin::symmetric(12, 9))
                         .desired_width(f32::INFINITY)
                         .font(egui::TextStyle::Monospace),
@@ -1312,45 +1371,61 @@ impl RosPanel {
                 .widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Topics to the robot")
                 });
+                ui.add_space(6.0);
+                kit::small(ui, "Services, actions, and nodes whose parameters may be used");
+                ui.add(
+                    egui::TextEdit::multiline(&mut f.calls)
+                        .hint_text("/navigate_to_pose")
+                        .desired_rows(2)
+                        .margin(egui::Margin::symmetric(12, 9))
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace),
+                )
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Services and actions")
+                });
                 ui.add_space(4.0);
                 kit::notice(
                     ui,
                     Level::Warn,
-                    "The robot acts on what you send. A motion topic can make it move.",
+                    "The robot acts on what you send. A motion topic or a navigation goal can make it move.",
                     false,
                 );
                 ui.add_space(4.0);
                 kit::confirm(
                     ui,
                     &mut f.understood,
-                    "I know what these topics do, and it is safe for the robot to act on them.",
+                    "I know what these do, and it is safe for the robot to act on them.",
                 );
                 let l = split_topics(&f.text);
-                let bad = l.iter().find(|t| !t.starts_with('/'));
+                let calls = split_topics(&f.calls);
+                let bad = l.iter().chain(&calls).find(|t| !t.starts_with('/'));
                 if let Some(t) = bad {
                     kit::small(
                         ui,
-                        format!("{t}: a topic starts with a slash, such as /goal_pose."),
+                        format!("{t}: a name starts with a slash, such as /goal_pose."),
                     );
                 }
                 kit::modal_actions(ui, |ui| {
-                    let ok = f.understood && !l.is_empty() && bad.is_none();
+                    let ok = f.understood && !(l.is_empty() && calls.is_empty()) && bad.is_none();
                     if ui
                         .add_enabled(ok, kit::primary("Allow and connect"))
                         .clicked()
                     {
                         set = Some(l.clone());
+                        self.call = calls.clone();
                     }
                     if ui.add(kit::button("Cancel")).clicked() {
                         close = true;
                     }
                     if had && ui.add(kit::ghost("Turn off")).clicked() {
+                        self.call.clear();
                         set = Some(vec![]);
                     }
                 });
             });
             if let Some(l) = set {
-                if l.is_empty() {
+                if l.is_empty() && self.call.is_empty() {
                     // Off means that nothing is sent, not that nothing is
                     // held back any more.
                     self.mode = Some(Mode::Relay);
@@ -1366,11 +1441,11 @@ impl RosPanel {
                 kit::modal_title(
                     ui,
                     "Limit commands to the robot?",
-                    "LabLink then uses only its secure relay for this robot. The relay sends nothing to the robot except topics you name.",
+                    "LabLink then uses only its secure relay for this robot. The relay sends nothing to the robot except what you name.",
                 );
                 kit::small(
                     ui,
-                    "A relay carries topics only: no services, actions or parameters. It does not hold back programs that reach the robot without LabLink.",
+                    "A relay carries topics, and only the services and actions you name. It does not hold back programs that reach the robot without LabLink.",
                 );
                 kit::modal_actions(ui, |ui| {
                     go = ui.add(kit::primary("Use the secure relay")).clicked();
@@ -1389,7 +1464,7 @@ impl RosPanel {
             let named = self
                 .profiles
                 .get(id)
-                .map(|p| clean(&p.send.join(", ")))
+                .map(|p| clean(&named_for(p)))
                 .unwrap_or_default();
             let m = kit::modal(ctx, "ros-open", 460.0, |ui| {
                 kit::modal_title(
@@ -1476,6 +1551,16 @@ impl RosPanel {
                 }
             }
             kit::small(ui, "Applies with the next connect. LabLink keeps to it: if it does not work, it says so and never uses another.");
+        });
+        ui.add_space(4.0);
+        kit::card(ui, |ui| {
+            ui.label(kit::title("ROS on the device"));
+            kit::small(ui, "LabLink finds it by itself. Only for a device that runs ROS in several domains or containers.");
+            kit::field(ui, "ROS domain", &mut self.domain, "Automatic");
+            kit::field(ui, "Container", &mut self.container, "Automatic");
+            if !self.domain.trim().is_empty() && chosen(&self.domain, "").domain.is_none() {
+                kit::small(ui, "A ROS domain is a number from 0 to 232.");
+            }
         });
         ui.add_space(4.0);
         kit::card(ui, |ui| {
@@ -1716,7 +1801,7 @@ fn gate(effective: Option<Effective>, limited: bool, mode: Option<Mode>) -> Gate
 fn situation(s: State, works: bool, relayed: bool) -> &'static str {
     match s {
         State::Limited if works && relayed => {
-            "A relay carries topics only: no services, actions or parameters."
+            "A relay carries topics, and only the services and actions you allow."
         }
         State::Connected | State::Limited if works => {
             "ROS works, with some limits. The details say which."

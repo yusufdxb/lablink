@@ -110,6 +110,11 @@ pub enum RosAction {
         /// While topics are named only a relay is used: DDS cannot hold the others back.
         #[arg(long = "send", value_name = "TOPIC")]
         send: Vec<String>,
+        /// A service, an action, or a node (for its parameters) of the robot that programs
+        /// here may call (repeatable; replaces the stored list, `none` clears it). The robot
+        /// acts on it. As with --send only a relay is used while something is named.
+        #[arg(long = "call", value_name = "NAME")]
+        call: Vec<String>,
         /// Carry at most HZ messages per second of a robot topic (repeatable; replaces
         /// the stored list, `none` clears it). Relay only; never for topics you --send.
         #[arg(long = "rate", value_name = "TOPIC=HZ")]
@@ -138,7 +143,7 @@ pub enum RosAction {
         #[arg(long, value_parser = domain, value_name = "N|auto")]
         domain: Option<Wanted>,
         /// Show the DDS configuration that would be tried, and change nothing.
-        #[arg(long, conflicts_with_all = ["allow", "topics", "send", "rates", "jpeg", "via", "mode", "overlays", "container", "domain"])]
+        #[arg(long, conflicts_with_all = ["allow", "topics", "send", "call", "rates", "jpeg", "via", "mode", "overlays", "container", "domain"])]
         preview: bool,
         /// setup.bash of a workspace with extra message packages (repeatable; replaces the stored list).
         #[arg(long = "overlay", value_name = "PATH")]
@@ -421,6 +426,7 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
             lasting,
             topics,
             send,
+            call,
             rates,
             jpeg,
             via,
@@ -451,6 +457,7 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
             if store_allow
                 || !topics.is_empty()
                 || !send.is_empty()
+                || !call.is_empty()
                 || !overlays.is_empty()
                 || !rates.is_empty()
                 || !jpeg.is_empty()
@@ -473,6 +480,16 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                             } else {
                                 send.clone()
                             };
+                        }
+                        if !call.is_empty() {
+                            let named = if call == ["none"] { vec![] } else { call.clone() };
+                            if let Some(x) = named.iter().find(|x| !lablink_ros::script::valid_topic(x)) {
+                                return Err(format!("'{x}' is not an absolute ROS name such as /navigate_to_pose"));
+                            }
+                            if named.len() > 20 {
+                                return Err("at most 20 names with --call".into());
+                            }
+                            p.call = named;
                         }
                         reshape(p, &rates, &jpeg)?;
                         if let Some(v) = &via {
@@ -881,9 +898,9 @@ fn status(st: &Store, device: Option<String>, json: bool) -> R {
         }
         for pr in ok
             .iter()
-            .filter(|p| p.relay().is_some() && !p.send.is_empty())
+            .filter(|p| p.relay().is_some() && p.requested.limited)
         {
-            println!("  sent to {}: {}", p(&pr.device), p(&pr.send.join(", ")));
+            println!("  sent to {}: {}", p(&pr.device), p(&pr.send.iter().chain(&pr.call).cloned().collect::<Vec<_>>().join(", ")));
         }
         for e in errors {
             eprintln!("lablink: {}", p(e));

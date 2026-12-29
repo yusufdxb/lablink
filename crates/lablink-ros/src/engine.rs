@@ -580,8 +580,14 @@ impl Engine<'_> {
         self.say("Exchanging test messages with the robot");
         let settle = if spec.relay { RELAY_SETTLE_S } else { SETTLE_S };
         let mut d = self.deliver(f, HereEnv::Managed(spec, dir), robot, watch, settle);
+        let further = |d: &Delivery| {
+            diagnose::delivery_causes(f, true, &Ok(d.clone()), None)
+                .iter()
+                .any(|c| c.finding.as_deref() == Some(diagnose::ELSEWHERE))
+        };
         if !spec.relay
             && !t.restart
+            && !matches!(&d, Ok(x) if further(x))
             && matches!(&d, Ok(x) if x.both_ways() && x.graph_visible() == Some(false))
         {
             // Graph information of a busy robot can arrive late.
@@ -1121,7 +1127,11 @@ impl Engine<'_> {
         let mut hidden: Vec<(bool, String)> = vec![];
         for (i, c) in list.iter().enumerate() {
             let way = (c.spec.multicast, c.spec.rmw.clone());
-            if !c.spec.relay && (robot_must.is_some() || hidden.contains(&way)) {
+            // No setting makes a way to a network that this computer is not on.
+            let further = |c: &Cause| c.finding.as_deref() == Some(diagnose::ELSEWHERE);
+            if !c.spec.relay
+                && (robot_must.is_some() || hidden.contains(&way) || last.iter().any(further))
+            {
                 continue;
             }
             if c.spec.relay && fallback.is_some() && !ways.relay_first {
@@ -1206,6 +1216,18 @@ impl Engine<'_> {
                 best = Some((j, c.clone(), cs, d));
                 break;
             }
+        }
+
+        if best.is_none()
+            && ways.relay
+            && !allowed(p, RELAY_TRIAL_MS).contains(&Permission::Relay)
+            && last.iter().any(|c| c.finding.as_deref() == Some(diagnose::ELSEWHERE))
+            && !needs.iter().any(|n| n.permission == Some(Permission::Relay))
+        {
+            needs.push(Need {
+                permission: Some(Permission::Relay),
+                what: Permission::Relay.explain().to_string(),
+            });
         }
 
         let dur = || t0.elapsed().as_millis() as u64;
@@ -1382,7 +1404,7 @@ impl Engine<'_> {
         {
             needs.push(Need {
                 permission: None,
-                what: format!("Or carry topics through SSH, which works here: `lablink ros connect {} --mode relay --allow relay`. It is a relay, not DDS: topics only.", at.id),
+                what: format!("Or carry topics through SSH, which works here: `lablink ros connect {} --mode relay --allow relay`. It is a relay, not DDS: topics, and only the services and actions you name with --call.", at.id),
             });
         }
         if p.requested.limited {
@@ -2058,6 +2080,7 @@ impl Engine<'_> {
             spec: spec.clone(),
             robot: robot.clone(),
             send: p.send.clone(),
+            call: p.call.clone(),
             shape: p.shape.clone(),
             robot_arch,
         };
@@ -2708,6 +2731,8 @@ fn topics_missing(f: &Facts, d: &Delivery, send: &[String]) -> Option<Cause> {
         .topics
         .iter()
         .filter(|t| !["/rosout", "/parameter_events"].contains(&t.name.as_str()))
+        // Hidden ones, those of actions above all, are not offered.
+        .filter(|t| !t.name.contains("/_"))
         .filter(|t| !send.contains(&t.name))
         .filter(|t| t.pubs.iter().any(|p| !p.node.contains("/_lablink_")))
         .map(|t| t.name.as_str())
