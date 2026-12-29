@@ -46,6 +46,8 @@ Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
   included. A connection stays with the domain it was made with. By itself LabLink
   follows a robot to another domain only if nothing may be sent to it, its domain
   is gone and one other is in use.
+- Security updates of two libraries that only the desktop app uses, for screen
+  readers: zbus (RUSTSEC-2026-0740) and zvariant (RUSTSEC-2026-0741).
 - What may be sent to a robot could reach another ROS system on the same
   computer in more ways: when `--domain` or `--container` came together with
   `--send`, after connecting again by hand, and when ROS ran in a container and

@@ -7640,11 +7640,11 @@ SOFTWARE.
 ## MIT License
 
 Used by:
-- zbus 5.19.0 (https://github.com/z-galaxy/zbus/)
-- zbus_macros 5.19.0 (https://github.com/z-galaxy/zbus/)
+- zbus 5.19.2 (https://github.com/z-galaxy/zbus/)
+- zbus_macros 5.19.2 (https://github.com/z-galaxy/zbus/)
 - zbus_names 4.3.5 (https://github.com/z-galaxy/zbus/)
 - zbus_xml 5.2.1 (https://github.com/z-galaxy/zbus/)
-- zvariant 5.15.1 (https://github.com/z-galaxy/zbus/)
+- zvariant 5.15.2 (https://github.com/z-galaxy/zbus/)
 - zvariant_derive 5.15.1 (https://github.com/z-galaxy/zbus/)
 
 ```text
@@ -8114,7 +8114,7 @@ Used by:
 - zbus-lockstep-macros 0.5.2 (https://github.com/luukvanderduim/zbus-lockstep)
 - zbus-lockstep 0.5.2 (https://github.com/luukvanderduim/zbus-lockstep)
 - zmij 1.0.23 (https://github.com/dtolnay/zmij)
-- zvariant_utils 4.2.0 (https://github.com/z-galaxy/zbus/)
+- zvariant_utils 4.2.1 (https://github.com/z-galaxy/zbus/)
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -9032,4 +9032,4 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-<!-- Cargo.lock sha256: 45034454818dd11e855d45275f89b740eaf581a2b4592dc3bdfe1aa19d972ac6 -->
+<!-- Cargo.lock sha256: 15df22d174be4354a656ecdfc0782400856c6dc07bfde5582d6198c4dc35a246 -->
