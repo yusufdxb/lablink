@@ -91,7 +91,7 @@ From LabLink 0.4.2 on, upgrade with:
 
 ```bash
 lablink update --check   # report only; exit 10 when a newer release exists
-lablink update           # upgrade to the latest release
+lablink update           # upgrade to the current stable release
 ```
 
 `lablink update` downloads the same official installer the one-command
@@ -100,9 +100,8 @@ verifies the release's SHA-256 checksum, installs the package with
 `sudo apt install`, and restarts your running `lablinkd` so the CLI and
 daemon match. It does nothing when you are already up to date.
 
-To keep a machine on its installed version (not in 0.4.4; available from the
-next release), `lablink update --hold --reason
-TEXT`; `lablink update` and the installer then refuse (exit 7) until
+To keep a machine on its installed version (from 0.4.6 on; not in 0.4.4),
+`lablink update --hold --reason TEXT`; `lablink update` and the installer then refuse (exit 7) until
 `lablink update --unhold`. See
 [AUTOMATION.md](AUTOMATION.md#pinning-a-version-version---require-update---hold).
 

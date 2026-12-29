@@ -128,7 +128,7 @@ Use `--json`: LabLink errors always have `"status": "lablink_error"` and an
 
 ## Pinning a version (`version --require`, `update --hold`)
 
-Not in 0.4.4; available from the next release.
+From 0.4.6 on; not in 0.4.4.
 
 A script, preflight or frozen build that depends on one LabLink version
 (argument placement, stdin handling, JSON) should check it before it runs

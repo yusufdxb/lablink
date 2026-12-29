@@ -23,7 +23,7 @@ On **Ubuntu 20.04, 22.04 or 24.04 (x86_64)**, as your normal user:
 bash -c 'installer=$(curl -fsSL https://raw.githubusercontent.com/yusufdxb/lablink/main/scripts/install-linux.sh) && bash <<< "$installer"'
 ```
 
-The installer downloads the latest release, verifies its SHA-256 checksum and
+The installer downloads the current stable release, verifies its SHA-256 checksum and
 installs the `.deb` with `sudo apt install`. It needs `curl`
 (`sudo apt install curl`). Then name the place you work at (a "site"), choose
 its networks and start the background service:
