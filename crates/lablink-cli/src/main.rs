@@ -149,10 +149,10 @@ enum Cmd {
         /// still come first and cannot be weakened.
         #[arg(long = "ssh-opt", value_name = "OPT", allow_hyphen_values = true)]
         ssh_opts: Vec<String>,
-        /// Remote command, after `--`: `lablink ssh DEV -- ls -la`. In this private
-        /// build, leading words that start with `-` are ssh options instead. One word is
+        /// Remote command, after `--`: `lablink ssh DEV -- ls -la`. One word is
         /// a command line, several words are quoted one by one. Never read as
-        /// ssh options (use `~/.ssh/config` or `lablink exec` for those).
+        /// ssh options, not even words that start with `-`: use `--ssh-opt` or
+        /// `~/.ssh/config` for those.
         #[arg(last = true)]
         ssh_args: Vec<String>,
     },
