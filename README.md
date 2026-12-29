@@ -34,6 +34,11 @@ lablink init
 
 To upgrade later, run `lablink update`.
 
+**0.4.6 is a pre-release.** The installer and `lablink update` stay at 0.4.4.
+The pictures and ROS Connect on this page are of 0.4.6. To try it, take the
+`.deb` from the [releases page](https://github.com/yusufdxb/lablink/releases)
+and follow [these steps](docs/INSTALL.md#installing-a-package-you-were-given-and-going-back).
+
 Prefer to do it by hand, without root, or from source? See
 [docs/INSTALL.md](docs/INSTALL.md).
 
@@ -145,6 +150,8 @@ and the [threat model](docs/THREAT_MODEL.md).
   [macOS on Apple silicon](docs/MACOS.md). The Mac app is an unsigned preview:
   macOS blocks it until you allow it. Intel Macs are not supported.
 - ARM64 Linux is compile-checked, not tested. Windows is not supported.
+- ROS Connect was tested with simulated robots only, not yet with a physical
+  Jetson or robot.
 - Active scans cover IPv4 only.
 - Before 1.0, a minor version may change the command line; the
   [changelog](CHANGELOG.md) lists every such change.

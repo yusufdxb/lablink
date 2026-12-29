@@ -328,7 +328,10 @@ impl Engine<'_> {
             via_gateway: at.via_gateway,
             net: None,
             net_error: None,
-            local_network_denied: probe_net && lablink_platform::local_network_denied(),
+            // The unit tests simulate the network: not this Mac's permission.
+            local_network_denied: probe_net
+                && !cfg!(test)
+                && lablink_platform::local_network_denied(),
         };
         if !probe_net {
             return Ok(f);

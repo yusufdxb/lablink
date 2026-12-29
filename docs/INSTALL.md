@@ -127,14 +127,16 @@ security-sensitive commands refuse to use it until you restart it.
 
 ### Installing a package you were given, and going back
 
-For a package that is not the latest release, such as a release candidate.
-Its directory holds `SHA256SUMS`:
+For a package that the installer does not select, such as a pre-release from
+the [releases page](https://github.com/yusufdxb/lablink/releases) or a release
+candidate. Put the `.deb` and its `SHA256SUMS` into one folder, and replace
+`<version>`:
 
 ```bash
-sha256sum --strict -c SHA256SUMS
+sha256sum --ignore-missing --strict -c SHA256SUMS
 cp -a ~/.config/lablink ~/lablink-config-before
 cp -a ~/.local/state/lablink ~/lablink-state-before
-sudo apt-get install --reinstall ./lablink_0.4.6_amd64.deb
+sudo apt-get install --reinstall ./lablink_<version>_amd64.deb
 systemctl --user daemon-reload && systemctl --user restart lablinkd
 lablink version                  # both lines name the same commit
 ```
