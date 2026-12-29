@@ -26,12 +26,6 @@ pub struct Offer {
     pub hosts: u64,
 }
 
-impl Offer {
-    pub fn label(&self) -> String {
-        format!("{} ({}, {})", self.cidr, self.network, self.site_name)
-    }
-}
-
 /// Usable host addresses in an IPv4 CIDR (None for anything else).
 pub fn host_count(cidr: &str) -> Option<u64> {
     let (addr, p) = cidr.split_once('/')?;
@@ -97,6 +91,27 @@ pub fn scanned(report: &DiscoverReport) -> Vec<String> {
         .filter(|s| s.stage.starts_with("active_scan") && s.result == "ok")
         .map(|s| s.detail.clone())
         .collect()
+}
+
+/// Why nothing on the local network can be found, if the system forbids it.
+pub fn forbidden(report: &DiscoverReport) -> Option<&str> {
+    let s = report.stages.iter().find(|s| s.stage == "local_network")?;
+    (s.result == "error").then_some(s.detail.as_str())
+}
+
+/// Says so, with the way to the system's setting.
+pub fn forbidden_notice(ui: &mut eframe::egui::Ui, report: &DiscoverReport) {
+    let Some(why) = forbidden(report) else { return };
+    crate::kit::alert_card(ui, Level::Warn, |ui| {
+        ui.label(crate::kit::title("macOS blocks the local network"));
+        crate::kit::muted(ui, why);
+        ui.add_space(6.0);
+        if ui.add(crate::kit::button("Open System Settings")).clicked() {
+            ui.ctx().open_url(eframe::egui::OpenUrl::new_tab(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork",
+            ));
+        }
+    });
 }
 
 /// Headline for `new` untracked and `tracked` already-listed hosts.

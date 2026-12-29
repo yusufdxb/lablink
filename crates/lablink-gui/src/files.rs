@@ -1,4 +1,8 @@
 //! Native Files workspace. Only bounded messages and snapshots cross into UI.
+use crate::icons::Icon;
+use crate::kit;
+use crate::theme::{medium, pal};
+use crate::view::Level;
 use eframe::egui::{self, RichText};
 use lablink_files::{
     preferences::Preferences,
@@ -111,6 +115,62 @@ enum DialogRequest {
     UploadFolder,
     Download(Vec<String>),
 }
+impl DialogRequest {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::UploadFiles => "Choose files to upload",
+            Self::UploadFolder => "Choose folder to upload recursively",
+            Self::BrowseLocal => "Open local folder",
+            Self::Download(_) => "Choose download destination",
+        }
+    }
+}
+/// Ask for one folder; `then` gets it on another thread, if one was chosen.
+#[cfg(target_os = "macos")]
+pub fn pick_folder(title: &str, then: impl FnOnce(PathBuf) + Send + 'static) {
+    let home = lablink_core::paths::home();
+    let picked = sheet(title, false, &home.to_string_lossy());
+    std::thread::spawn(move || wait_for(picked).pop().map(then));
+}
+/// Open the system's panel as a sheet of the window. Main thread only.
+#[cfg(target_os = "macos")]
+fn sheet(
+    title: &str,
+    many: bool,
+    local: &str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PathBuf>> + Send>> {
+    // The panel's title is not drawn on a sheet; its message is.
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_directory(local)
+        .set_title(title);
+    let paths = |all: Vec<rfd::FileHandle>| all.iter().map(|f| f.path().to_path_buf()).collect();
+    if many {
+        let picked = dialog.pick_files();
+        Box::pin(async move { paths(picked.await.unwrap_or_default()) })
+    } else {
+        let picked = dialog.pick_folder();
+        Box::pin(async move { paths(picked.await.into_iter().collect()) })
+    }
+}
+/// Wait for `future` on this (not the UI) thread.
+#[cfg(target_os = "macos")]
+fn wait_for<T>(mut future: std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>) -> T {
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+            return value;
+        }
+        std::thread::park();
+    }
+}
 struct DesktopDrop {
     device: String,
     remote: String,
@@ -126,7 +186,6 @@ struct DialogResult {
 struct Availability {
     daemon: bool,
     transfers: bool,
-    pane_height: f32,
 }
 enum Action {
     Navigate(Side, String, bool),
@@ -204,6 +263,21 @@ impl Files {
     }
     pub fn set_appearance(&mut self, appearance: String) {
         self.preferences.appearance = appearance;
+        self.preferences_dirty = true;
+    }
+    /// The first-launch setup was finished or skipped: not again by itself.
+    pub fn set_onboarding_seen(&mut self) {
+        if !self.preferences.onboarding_seen {
+            self.preferences.onboarding_seen = true;
+            self.preferences_dirty = true;
+        }
+    }
+    /// Whether the user turned the ROS workspace on or off.
+    pub fn ros_workspace(&self) -> Option<bool> {
+        self.preferences.ros_workspace
+    }
+    pub fn set_ros_workspace(&mut self, on: bool) {
+        self.preferences.ros_workspace = Some(on);
         self.preferences_dirty = true;
     }
     pub fn open(&mut self, device: String) {
@@ -298,10 +372,18 @@ impl Files {
                     browser.loading = false;
                     match result {
                         Ok(Listing { path, entries }) => {
+                            // The same folder read again, as after every
+                            // transfer: what was selected meanwhile stays.
+                            if browser.path == path {
+                                browser
+                                    .selected
+                                    .retain(|name| entries.iter().any(|e| e.name == *name));
+                            } else {
+                                browser.selected.clear();
+                            }
                             browser.edit_path = path.clone();
                             browser.path = path.clone();
                             browser.entries = entries;
-                            browser.selected.clear();
                             browser.anchor = None;
                             browser.ready = true;
                             browser.error = None;
@@ -323,7 +405,10 @@ impl Files {
                     self.preferences_loaded = true;
                     match result {
                         Ok(preferences) => {
+                            // A setup skipped before the file was read stays skipped.
+                            let seen = self.preferences.onboarding_seen;
                             self.preferences = preferences;
+                            self.preferences.onboarding_seen |= seen;
                             if let Some(device) = self.device.clone() {
                                 self.open(device);
                             }
@@ -478,29 +563,9 @@ impl Files {
             self.dialog_tx.clone(),
             ctx.clone(),
         );
-        std::thread::spawn(move || {
-            let dialog = rfd::FileDialog::new().set_directory(&local);
-            let paths = match &request {
-                DialogRequest::UploadFiles => dialog
-                    .set_title("Choose files to upload")
-                    .pick_files()
-                    .unwrap_or_default(),
-                DialogRequest::UploadFolder => dialog
-                    .set_title("Choose folder to upload recursively")
-                    .pick_folder()
-                    .into_iter()
-                    .collect(),
-                DialogRequest::BrowseLocal => dialog
-                    .set_title("Open local folder")
-                    .pick_folder()
-                    .into_iter()
-                    .collect(),
-                DialogRequest::Download(_) => dialog
-                    .set_title("Choose download destination")
-                    .pick_folder()
-                    .into_iter()
-                    .collect(),
-            };
+        let title = request.title();
+        let many = matches!(request, DialogRequest::UploadFiles);
+        let send = move |paths| {
             let _ = tx.send(DialogResult {
                 device,
                 remote,
@@ -508,60 +573,159 @@ impl Files {
                 paths,
             });
             ctx.request_repaint();
+        };
+        // macOS panels belong to the main thread: the sheet is opened from
+        // here (without blocking it) and only its answer is awaited aside.
+        #[cfg(target_os = "macos")]
+        {
+            let answer = sheet(title, many, &local);
+            std::thread::spawn(move || send(wait_for(answer)));
+        }
+        #[cfg(not(target_os = "macos"))]
+        std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new()
+                .set_directory(&local)
+                .set_title(title);
+            let paths = if many {
+                dialog.pick_files().unwrap_or_default()
+            } else {
+                dialog.pick_folder().into_iter().collect()
+            };
+            send(paths);
         });
     }
-    pub fn ui(&mut self, ui: &mut egui::Ui, devices: &[String], daemon_available: bool) {
+    /// `devices`: reference and shown name of each device files can be
+    /// copied to. `warning`: why the daemon cannot serve files.
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        devices: &[(String, String)],
+        daemon_available: bool,
+        warning: Option<&str>,
+    ) {
+        let gutter = if ui.available_width() < 640.0 { 16 } else { 28 };
+        egui::ScrollArea::vertical()
+            .id_salt("files-workspace")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let height = ui.clip_rect().height();
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: gutter,
+                        right: gutter,
+                        top: 28,
+                        bottom: 24,
+                    })
+                    .show(ui, |ui| {
+                        self.workspace(ui, devices, daemon_available, warning, height)
+                    });
+            });
+    }
+    fn workspace(
+        &mut self,
+        ui: &mut egui::Ui,
+        devices: &[(String, String)],
+        daemon_available: bool,
+        warning: Option<&str>,
+        window: f32,
+    ) {
         self.daemon_available = daemon_available;
-        if !daemon_available {
-            ui.colored_label(
-                crate::theme::warning(ui),
-                "Remote actions require a matching Files daemon and a trusted device at this site.",
-            );
-        }
         let ctx = ui.ctx().clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Files");
-            ui.weak("Connected device");
+        let name_of = |id: &str| {
+            devices
+                .iter()
+                .find(|d| d.0 == id)
+                .map_or(id.to_string(), |d| d.1.clone())
+        };
+        kit::header(ui, "Files", "Select and transfer, or drag across.", |ui| {
             let mut device = self.device.clone().unwrap_or_default();
-            egui::ComboBox::from_id_salt("files-device")
-                .selected_text(if device.is_empty() {
-                    "Select device"
-                } else {
-                    &device
-                })
-                .show_ui(ui, |ui| {
-                    for name in devices {
-                        ui.selectable_value(&mut device, name.clone(), name);
-                    }
-                });
+            kit::combo_name(
+                kit::combo("files-device")
+                    .selected_text(if device.is_empty() {
+                        "Choose a device".to_string()
+                    } else {
+                        name_of(&device)
+                    })
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        for (id, name) in devices {
+                            let twice = devices.iter().filter(|d| d.1 == *name).count() > 1;
+                            let text = if twice {
+                                format!("{name} ({id})")
+                            } else {
+                                name.clone()
+                            };
+                            ui.selectable_value(&mut device, id.clone(), text);
+                        }
+                    }),
+                "Device for files",
+            );
             if !device.is_empty() && self.device.as_ref() != Some(&device) {
                 self.open(device);
             }
-            if ui
-                .add_enabled(self.device.is_some(), egui::Button::new("Device Details"))
-                .clicked()
+            if self.device.is_some()
+                && kit::icon_button(ui, Icon::Info, "Open the device's page").clicked()
             {
                 self.details_request = self.device.clone();
             }
             if self.dialog_busy {
                 ui.spinner();
-                ui.label("Native selection dialog open");
             }
         });
-        ui.weak("Ctrl or Shift to select multiple items. Folders include their contents recursively. Drag across panes to transfer.");
         if let Some(notice) = self.notice.clone() {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(crate::theme::error(ui), notice);
-                if ui.button("Dismiss").clicked() {
-                    self.notice = None;
-                }
-            });
+            if kit::notice(ui, Level::Warn, &notice, true) {
+                self.notice = None;
+            }
+        }
+        if let Some(w) = warning {
+            let msg = format!(
+                "The LabLink service cannot copy files yet. Restart it from Settings.{}{w}",
+                crate::view::DETAILS
+            );
+            kit::notice(ui, Level::Warn, &msg, false);
+        } else if self.device.is_some() && !daemon_available {
+            kit::notice(
+                ui,
+                Level::Warn,
+                "This device is not available for file transfer. It must be trusted and at the site you are at.",
+                false,
+            );
         }
         if self.device.is_none() {
-            ui.label("Select a LabLink device to open local and remote files.");
+            if devices.is_empty() {
+                kit::empty(
+                    ui,
+                    Icon::Folder,
+                    "No device to copy files to",
+                    "Files needs a device whose identity you verified, at the site you are at.",
+                    |_| {},
+                );
+                return;
+            }
+            let mut open = None;
+            for (id, name) in devices {
+                let r = kit::card_button(
+                    ui,
+                    ("files-open", id),
+                    &format!("Open files of {name}"),
+                    |ui| {
+                        kit::row_head(ui, Icon::Folder, name, id, |ui| {
+                            let c = pal(ui).muted;
+                            kit::glyph(ui, Icon::ChevronRight, 16.0, c);
+                        });
+                    },
+                );
+                if r.clicked() {
+                    open = Some(id.clone());
+                }
+            }
+            if let Some(id) = open {
+                self.open(id);
+            }
             return;
         }
         let device = self.device.clone().unwrap();
+        let shown = name_of(&device);
         let locations = self
             .preferences
             .devices
@@ -569,13 +733,12 @@ impl Files {
             .cloned()
             .unwrap_or_default();
         let mut actions = Vec::new();
-        let pane_height = (ui.available_height()
-            - if self.queue.is_empty() { 150.0 } else { 235.0 })
-        .clamp(250.0, 580.0);
+        let used = ui.min_rect().height();
+        let pane_height =
+            (window - used - if self.queue.is_empty() { 96.0 } else { 290.0 }).clamp(280.0, 720.0);
         let availability = Availability {
             daemon: daemon_available,
             transfers: self.transfers_ready(),
-            pane_height,
         };
         let internal_drop_allowed = self.edit.is_none()
             && self.conflicts.is_empty()
@@ -589,26 +752,24 @@ impl Files {
                     &locations.remote_favorites
                 };
                 let browser = self.browser_mut(side);
-                let response = egui::Frame::group(columns[index].style())
-                    .fill(columns[index].visuals().extreme_bg_color)
+                let p = pal(&columns[index]);
+                let response = egui::Frame::new()
+                    .fill(p.panel)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(crate::theme::RADIUS)
+                    .inner_margin(14)
                     .show(&mut columns[index], |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.set_min_height(pane_height);
-                        egui::ScrollArea::vertical()
-                            .id_salt(("pane", side == Side::Remote))
-                            .max_height(pane_height)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                browser_ui(
-                                    ui,
-                                    browser,
-                                    side,
-                                    &device,
-                                    favorites,
-                                    availability,
-                                    &mut actions,
-                                )
-                            });
+                        ui.set_height(pane_height);
+                        browser_ui(
+                            ui,
+                            browser,
+                            side,
+                            (&device, &shown),
+                            favorites,
+                            availability,
+                            &mut actions,
+                        );
                     })
                     .response;
                 let internal = egui::DragAndDrop::payload::<Drag>(&ctx)
@@ -622,31 +783,27 @@ impl Files {
                 });
                 if internal && hovered || external {
                     let valid = self.transfers_ready();
-                    let color = if valid {
-                        crate::theme::ACCENT
-                    } else {
-                        crate::theme::WARNING
-                    };
+                    let color = if valid { p.text } else { p.warn };
                     columns[index].painter().rect_stroke(
                         response.rect,
-                        8,
+                        crate::theme::RADIUS,
                         egui::Stroke::new(2.0, color),
                         egui::StrokeKind::Inside,
                     );
                     let label = if !valid {
-                        "Destination unavailable"
+                        "Not available"
                     } else if external {
-                        "Desktop drop: confirm upload destination"
+                        "Drop to upload"
                     } else if side == Side::Remote {
-                        "Release to upload into this folder"
+                        "Release to upload here"
                     } else {
-                        "Release to download into this folder"
+                        "Release to download here"
                     };
                     columns[index].painter().text(
                         response.rect.center_bottom() - egui::vec2(0.0, 16.0),
                         egui::Align2::CENTER_BOTTOM,
                         label,
-                        egui::FontId::proportional(14.0),
+                        medium(14.0),
                         color,
                     );
                 }
@@ -762,43 +919,7 @@ impl Files {
                 Action::Dialog(request) => self.start_dialog(request, &ctx),
             }
         }
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            let ready = daemon_available && self.remote.ready;
-            if ui
-                .add_enabled(
-                    ready && !self.dialog_busy,
-                    egui::Button::new("Upload files…"),
-                )
-                .clicked()
-            {
-                self.start_dialog(DialogRequest::UploadFiles, &ctx);
-            }
-            if ui
-                .add_enabled(
-                    ready && !self.dialog_busy,
-                    egui::Button::new("Upload folder…"),
-                )
-                .clicked()
-            {
-                self.start_dialog(DialogRequest::UploadFolder, &ctx);
-            }
-            if ui
-                .add_enabled(
-                    ready && !self.dialog_busy && !self.remote.selected.is_empty(),
-                    egui::Button::new("Download to folder…"),
-                )
-                .clicked()
-            {
-                let paths = self
-                    .remote
-                    .selected
-                    .iter()
-                    .filter_map(|n| lablink_files::remote_join(&self.remote.path, n).ok())
-                    .collect();
-                self.start_dialog(DialogRequest::Download(paths), &ctx);
-            }
-        });
+        ui.add_space(8.0);
         self.queue_ui(ui);
         self.edit_ui(&ctx);
         self.conflict_ui(&ctx);
@@ -815,20 +936,29 @@ impl Files {
         };
         let mut confirm = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::unique("desktop-drop")).show(ctx, |ui| {
-            ui.heading("Upload desktop files?");
-            ui.label(format!("{} item(s) from this computer", drop.paths.len()));
-            ui.strong(format!("Remote device: {}", drop.device));
-            ui.monospace(&drop.remote);
-            ui.weak("Folders include their contents recursively. Existing files require a conflict decision.");
+        let m = kit::modal(ctx, "desktop-drop", 460.0, |ui| {
+            kit::modal_title(
+                ui,
+                &match drop.paths.len() {
+                    1 => "Upload this item?".to_string(),
+                    n => format!("Upload {n} items?"),
+                },
+                "Folders include everything in them. LabLink asks before it touches a file that exists.",
+            );
+            kit::fact_text(ui, "To", &drop.device);
+            kit::fact_mono(ui, "Folder", &drop.remote);
             for path in drop.paths.iter().take(5) {
-                ui.label(path.file_name().unwrap_or_default().to_string_lossy());
+                kit::bullet(ui, path.file_name().unwrap_or_default().to_string_lossy());
             }
-            ui.horizontal(|ui| {
-                confirm = ui.button("Upload to this folder").clicked();
-                cancel = ui.button("Cancel").clicked();
+            if drop.paths.len() > 5 {
+                kit::small(ui, format!("and {} more", drop.paths.len() - 5));
+            }
+            kit::modal_actions(ui, |ui| {
+                confirm = ui.add(kit::primary("Upload")).clicked();
+                cancel = ui.add(kit::button("Cancel")).clicked();
             });
         });
+        cancel |= m.should_close();
         if confirm {
             if let Some(drop) = self.desktop_drop.take() {
                 for path in drop.paths {
@@ -845,127 +975,42 @@ impl Files {
         }
     }
     fn queue_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.strong(format!("Transfers ({})", self.queue.len()));
-            if ui.button("Cancel all").clicked() {
-                for row in &self.queue {
-                    if row.result.is_none() {
-                        row.handle.cancel.cancel();
-                    }
-                }
-            }
-            if ui.button("Clear completed").clicked() {
-                self.queue.retain(|row| row.result.is_none());
-            }
-        });
         if self.queue.is_empty() {
-            ui.weak("Upload or download to add work to the background queue.");
             return;
         }
         let mut retries = Vec::new();
-        egui::ScrollArea::vertical()
-            .id_salt("files-queue")
-            .max_height(ui.available_height().max(50.0))
-            .show(ui, |ui| {
-                for row in self.queue.iter().rev() {
-                    let progress = row.handle.progress.lock().unwrap().clone();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!(
-                            "#{} · {} · {}",
-                            row.job.id,
-                            row.job.device,
-                            if row.job.direction == Direction::Upload {
-                                "Upload"
-                            } else {
-                                "Download"
-                            }
-                        ));
-                        ui.label(if row.job.direction == Direction::Upload {
-                            row.job.local.display().to_string()
-                        } else {
-                            row.job.remote.clone()
-                        });
-                        match &row.result {
-                            None => {
-                                ui.label(if row.handle.cancel.is_cancelled() {
-                                    "Cancelling…"
-                                } else {
-                                    &progress.phase
-                                });
-                                if ui.button("Cancel").clicked() {
-                                    row.handle.cancel.cancel();
-                                }
-                            }
-                            Some(Ok(())) => {
-                                ui.colored_label(
-                                    crate::theme::success(ui),
-                                    format!(
-                                        "Complete · {} files · {} skipped",
-                                        progress.files_done, progress.skipped
-                                    ),
-                                );
-                            }
-                            Some(Err(error)) => {
-                                ui.colored_label(
-                                    if error.starts_with("Transfer cancelled") {
-                                        ui.visuals().weak_text_color()
-                                    } else {
-                                        ui.visuals().error_fg_color
-                                    },
-                                    error,
-                                );
-                                if ui.button("Retry").clicked() {
-                                    retries.push(row.job.clone());
-                                }
+        let running = self.queue.iter().filter(|r| r.result.is_none()).count();
+        kit::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(kit::title("Transfers"));
+                let c = pal(ui).muted;
+                ui.label(
+                    RichText::new(match running {
+                        0 => "All finished".to_string(),
+                        n => format!("{n} running"),
+                    })
+                    .color(c),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if running < self.queue.len()
+                        && ui.add(kit::ghost("Clear finished").small()).clicked()
+                    {
+                        self.queue.retain(|row| row.result.is_none());
+                    }
+                    if running > 0 && ui.add(kit::ghost("Cancel all").small()).clicked() {
+                        for row in &self.queue {
+                            if row.result.is_none() {
+                                row.handle.cancel.cancel();
                             }
                         }
-                    });
-                    if let Some(current) = &progress.current {
-                        ui.weak(format!("Current file: {current}"));
                     }
-                    let fraction = if progress.total > 0 {
-                        (progress.bytes as f64 / progress.total as f64).clamp(0.0, 1.0) as f32
-                    } else if matches!(row.result, Some(Ok(()))) {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    ui.add(egui::ProgressBar::new(fraction).text(format!(
-                        "{:.0}% · {} / {} bytes · {} / {} files · {:.1} MiB/s",
-                        fraction * 100.0,
-                        progress.bytes,
-                        progress.total,
-                        progress.files_done,
-                        progress.files_total,
-                        progress.bytes_per_second / (1024.0 * 1024.0)
-                    )));
-                    if row.result.is_none()
-                        && progress.bytes_per_second > 0.0
-                        && progress.bytes < progress.total
-                    {
-                        let seconds =
-                            (progress.total - progress.bytes) as f64 / progress.bytes_per_second;
-                        ui.weak(format!(
-                            "Copy estimate: {:.0}s remaining, verification follows",
-                            seconds
-                        ));
-                    }
-                    egui::CollapsingHeader::new("Individual results")
-                        .id_salt(row.job.id)
-                        .show(ui, |ui| {
-                            let items = row.handle.items.lock().unwrap();
-                            egui::ScrollArea::vertical()
-                                .id_salt(("item-results", row.job.id))
-                                .max_height(150.0)
-                                .show_rows(ui, 22.0, items.len(), |ui, range| {
-                                    for ItemResult { path, result } in &items[range] {
-                                        ui.label(format!("{result}: {path}"));
-                                    }
-                                });
-                        });
-                    ui.separator();
-                }
+                });
             });
+            for row in self.queue.iter().rev() {
+                kit::divider(ui);
+                transfer_row(ui, row, &mut retries);
+            }
+        });
         for job in retries {
             self.enqueue(job.device, job.direction, job.local, job.remote);
         }
@@ -976,23 +1021,21 @@ impl Files {
         };
         let mut close = false;
         let mut submit = false;
-        egui::Window::new(if edit.old.is_some() {
-            "Rename item"
-        } else {
-            "Create folder"
-        })
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .default_width(360.0)
-        .show(ctx, |ui| {
-            ui.label(if edit.side == Side::Local {
-                "Local computer"
-            } else {
-                "Remote device"
-            });
-            ui.label("Name (one path component)");
-            let input = ui.text_edit_singleline(&mut edit.name);
+        let m = kit::modal(ctx, "files-edit", 400.0, |ui| {
+            kit::modal_title(
+                ui,
+                if edit.old.is_some() {
+                    "Rename"
+                } else {
+                    "New folder"
+                },
+                if edit.side == Side::Local {
+                    "On this computer"
+                } else {
+                    "On the device"
+                },
+            );
+            let input = kit::field(ui, "Name", &mut edit.name, "");
             if edit.focus && ui.is_visible() && !ui.is_sizing_pass() {
                 if input.has_focus() {
                     edit.focus = false;
@@ -1002,17 +1045,22 @@ impl Files {
                 }
             }
             let valid = lablink_files::validate_name(&edit.name).is_ok();
-            if !valid {
-                ui.label("Use a name without slashes, control characters, or dot segments.");
+            if !valid && !edit.name.is_empty() {
+                kit::status_line(
+                    ui,
+                    Level::Bad,
+                    "A name cannot contain slashes or be . or ..",
+                );
             }
-            ui.horizontal(|ui| {
-                submit = ui.add_enabled(valid, egui::Button::new("Save")).clicked()
+            kit::modal_actions(ui, |ui| {
+                submit = ui.add_enabled(valid, kit::primary("Save")).clicked()
                     || (valid
                         && input.lost_focus()
                         && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                close = ui.button("Cancel").clicked();
+                close = ui.add(kit::button("Cancel")).clicked();
             });
         });
+        close |= m.should_close() && !submit;
         if submit {
             let device = self.device.clone().unwrap();
             let browser = self.browser_mut(edit.side);
@@ -1051,52 +1099,52 @@ impl Files {
             return;
         };
         let mut choice = None;
-        egui::Modal::new(egui::Id::unique("files-conflict")).show(ctx, |ui| {
-            ui.heading("Destination already exists");
+        kit::modal(ctx, "files-conflict", 480.0, |ui| {
+            let folder = conflict.kind == Kind::Directory;
+            kit::modal_title(
+                ui,
+                if folder {
+                    "This folder already exists"
+                } else {
+                    "This file already exists"
+                },
+                if folder {
+                    "Merging keeps both folders. LabLink asks again for each file that exists."
+                } else {
+                    "LabLink does not overwrite files, because it could not do so safely. Skip it or keep both."
+                },
+            );
+            kit::code_block(ui, &conflict.path);
             if let Some(row) = self.queue.iter().find(|row| row.job.id == conflict.id) {
-                ui.label(format!(
-                    "Transfer #{} · {} · {}",
-                    conflict.id,
-                    row.job.device,
+                kit::small(
+                    ui,
                     if row.job.direction == Direction::Upload {
-                        "Upload to remote"
+                        format!("Uploading to {}", row.job.device)
                     } else {
-                        "Download to local"
+                        format!("Downloading from {}", row.job.device)
+                    },
+                );
+            }
+            kit::modal_actions(ui, |ui| {
+                if folder {
+                    if ui.add(kit::primary("Merge folders")).clicked() {
+                        choice = Some(ConflictAction::Replace);
                     }
-                ));
-            } else {
-                ui.label(format!("Transfer #{}", conflict.id));
-            }
-            ui.monospace(&conflict.path);
-            if conflict.kind == Kind::Directory {
-                ui.label("Merge keeps both folders. Each existing file requires its own decision.");
-            } else {
-                ui.label("File Replace is refused because atomic comparison is unavailable. Choose Skip or Keep Both.");
-            }
-            ui.horizontal(|ui| {
-                for (label, action) in [
-                    ("Skip", ConflictAction::Skip),
-                    (
-                        if conflict.kind == Kind::Directory {
-                            "Merge folders"
-                        } else {
-                            "Replace"
-                        },
-                        ConflictAction::Replace,
-                    ),
-                    ("Keep Both", ConflictAction::KeepBoth),
-                ] {
-                    if ui.add_enabled(action!=ConflictAction::Replace || conflict.kind==Kind::Directory,egui::Button::new(label))
-                        .on_disabled_hover_text("File replacement requires atomic compare-and-swap and is refused by this backend").clicked() {
-                        choice = Some(action);
+                    if ui.add(kit::button("Keep both")).clicked() {
+                        choice = Some(ConflictAction::KeepBoth);
+                    }
+                } else if ui.add(kit::primary("Keep both")).clicked() {
+                    choice = Some(ConflictAction::KeepBoth);
+                }
+                if ui.add(kit::button("Skip")).clicked() {
+                    choice = Some(ConflictAction::Skip);
+                }
+                if ui.add(kit::ghost("Cancel transfer")).clicked() {
+                    if let Some(row) = self.queue.iter().find(|r| r.job.id == conflict.id) {
+                        row.handle.cancel.cancel();
                     }
                 }
             });
-            if ui.button("Cancel transfer").clicked() {
-                if let Some(row) = self.queue.iter().find(|r| r.job.id == conflict.id) {
-                    row.handle.cancel.cancel();
-                }
-            }
         });
         if let Some(choice) = choice {
             let conflict = self.conflicts.remove(0);
@@ -1105,169 +1153,313 @@ impl Files {
     }
 }
 
+fn transfer_row(ui: &mut egui::Ui, row: &TransferRow, retries: &mut Vec<Job>) {
+    let progress = row.handle.progress.lock().unwrap().clone();
+    let upload = row.job.direction == Direction::Upload;
+    let path = if upload {
+        row.job.local.display().to_string()
+    } else {
+        row.job.remote.clone()
+    };
+    let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+    let (level, state) = match &row.result {
+        None if row.handle.cancel.is_cancelled() => {
+            (Level::Neutral, "Cancelling\u{2026}".to_string())
+        }
+        None => (Level::Neutral, progress.phase.clone()),
+        Some(Ok(())) => (
+            Level::Good,
+            match progress.skipped {
+                0 => "Done".to_string(),
+                n => format!("Done, {n} skipped"),
+            },
+        ),
+        Some(Err(e)) if e.starts_with("Transfer cancelled") => (Level::Neutral, "Cancelled".into()),
+        Some(Err(_)) => (Level::Bad, "Failed".into()),
+    };
+    ui.horizontal(|ui| {
+        let c = pal(ui).muted;
+        kit::glyph(
+            ui,
+            if upload { Icon::Upload } else { Icon::Download },
+            16.0,
+            c,
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            match &row.result {
+                None => {
+                    if kit::icon_button(ui, Icon::Close, "Cancel this transfer").clicked() {
+                        row.handle.cancel.cancel();
+                    }
+                }
+                Some(Err(_)) if ui.add(kit::button("Retry").small()).clicked() => {
+                    retries.push(row.job.clone());
+                }
+                _ => {}
+            }
+            kit::pill(ui, level, &state);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(&name).font(medium(14.0))).truncate())
+                    .on_hover_text(&path);
+            });
+        });
+    });
+    if let Some(Err(e)) = &row.result {
+        if level == Level::Bad {
+            kit::small(ui, e);
+        }
+    }
+    if row.result.is_none() {
+        let fraction = if progress.total > 0 {
+            (progress.bytes as f64 / progress.total as f64).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let p = pal(ui);
+        ui.add(
+            egui::ProgressBar::new(fraction)
+                .desired_height(5.0)
+                .fill(p.text)
+                .corner_radius(3),
+        )
+        .widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::ProgressIndicator,
+                true,
+                format!("{name}: {:.0} percent", fraction * 100.0),
+            )
+        });
+        let mut line = format!(
+            "{:.0}%  \u{b7}  {} of {}  \u{b7}  {}/s",
+            fraction * 100.0,
+            size_text(progress.bytes),
+            size_text(progress.total),
+            size_text(progress.bytes_per_second as u64)
+        );
+        if progress.files_total > 1 {
+            line.push_str(&format!(
+                "  \u{b7}  {} of {} files",
+                progress.files_done, progress.files_total
+            ));
+        }
+        if progress.bytes_per_second > 0.0 && progress.bytes < progress.total {
+            let s = (progress.total - progress.bytes) as f64 / progress.bytes_per_second;
+            line.push_str(&format!("  \u{b7}  about {s:.0} s left, then verification"));
+        }
+        kit::small(ui, line);
+    }
+    kit::disclosure(ui, ("transfer", row.job.id), "Details", false, |ui| {
+        kit::fact_text(ui, "Device", &row.job.device);
+        kit::fact_mono(ui, "From", &path);
+        kit::fact_mono(
+            ui,
+            "To",
+            if upload {
+                row.job.remote.clone()
+            } else {
+                row.job.local.display().to_string()
+            },
+        );
+        if let Some(current) = &progress.current {
+            kit::fact_mono(ui, "Current file", current);
+        }
+        let items = row.handle.items.lock().unwrap();
+        egui::ScrollArea::vertical()
+            .id_salt(("item-results", row.job.id))
+            .max_height(150.0)
+            .show_rows(ui, 20.0, items.len(), |ui, range| {
+                for ItemResult { path, result } in &items[range] {
+                    ui.label(RichText::new(format!("{result}: {path}")).size(12.5));
+                }
+            });
+    });
+}
+
+/// One side: `device` is its reference and its shown name.
 fn browser_ui(
     ui: &mut egui::Ui,
     browser: &mut Browser,
     side: Side,
-    device: &str,
+    device: (&str, &str),
     favorites: &[String],
     availability: Availability,
     actions: &mut Vec<Action>,
 ) {
-    let compact_toolbar = ui.available_width() < 450.0;
-    ui.strong(if side == Side::Local {
-        "Local computer".to_string()
-    } else {
-        format!("Remote · {device}")
-    });
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(!browser.history.is_empty(), egui::Button::new("Back"))
-            .clicked()
-        {
-            actions.push(Action::Back(side));
-        }
-        if ui.button("Up").clicked() {
-            let path = PathBuf::from(&browser.path)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "/".into());
-            actions.push(Action::Navigate(side, path, true));
-        }
-        if ui.button("Home").clicked() {
-            actions.push(Action::Navigate(
-                side,
-                if side == Side::Local {
-                    local_home()
+    let local = side == Side::Local;
+    let (device, shown) = device;
+    let usable = browser.ready && (local || availability.daemon);
+    let favorite = favorites.contains(&browser.path);
+    ui.horizontal(|ui| {
+        let c = pal(ui).muted;
+        kit::glyph(ui, if local { Icon::Device } else { Icon::Chip }, 17.0, c);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            kit::more_menu(
+                ui,
+                if local {
+                    "More actions here"
                 } else {
-                    ".".into()
+                    "More actions on the device"
                 },
-                true,
-            ));
-        }
-        if ui.button("Refresh").clicked() {
-            actions.push(Action::Navigate(side, browser.path.clone(), false));
-        }
-        if side == Side::Local && !compact_toolbar && ui.button("Browse…").clicked() {
-            actions.push(Action::Dialog(DialogRequest::BrowseLocal));
-        }
-    });
-    if !compact_toolbar || browser.show_location {
-        egui::CollapsingHeader::new("Location")
-            .id_salt(("location", side == Side::Remote))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut browser.edit_path)
-                            .desired_width((ui.available_width() - 45.0).max(70.0))
-                            .hint_text("Absolute directory path"),
-                    );
-                    if ui.button("Go").clicked()
-                        || response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                |ui| {
+                    if ui
+                        .add_enabled_ui(usable, |ui| {
+                            kit::menu_item(ui, Icon::Plus, "New folder\u{2026}", usable)
+                        })
+                        .inner
                     {
-                        actions.push(Action::Navigate(side, browser.edit_path.clone(), true));
+                        actions.push(Action::Edit(side, None));
                     }
-                });
+                    if local {
+                        if kit::menu_item(
+                            ui,
+                            Icon::Pencil,
+                            "Rename\u{2026}",
+                            usable && browser.selected.len() == 1,
+                        ) {
+                            actions.push(Action::Edit(side, browser.selected.first().cloned()));
+                        }
+                        if kit::menu_item(ui, Icon::Folder, "Choose a folder\u{2026}", true) {
+                            actions.push(Action::Dialog(DialogRequest::BrowseLocal));
+                        }
+                    } else {
+                        if kit::menu_item(ui, Icon::Upload, "Upload files\u{2026}", usable) {
+                            actions.push(Action::Dialog(DialogRequest::UploadFiles));
+                        }
+                        if kit::menu_item(ui, Icon::Upload, "Upload a folder\u{2026}", usable) {
+                            actions.push(Action::Dialog(DialogRequest::UploadFolder));
+                        }
+                        if kit::menu_item(
+                            ui,
+                            Icon::Download,
+                            "Download selected to\u{2026}",
+                            usable && !browser.selected.is_empty(),
+                        ) {
+                            let paths = browser
+                                .selected
+                                .iter()
+                                .filter_map(|n| lablink_files::remote_join(&browser.path, n).ok())
+                                .collect();
+                            actions.push(Action::Dialog(DialogRequest::Download(paths)));
+                        }
+                    }
+                    if kit::menu_item(ui, Icon::Pencil, "Go to a path\u{2026}", true) {
+                        browser.show_location = !browser.show_location;
+                    }
+                    if kit::menu_item(
+                        ui,
+                        Icon::Star,
+                        if favorite {
+                            "Remove from favorites"
+                        } else {
+                            "Add to favorites"
+                        },
+                        browser.ready,
+                    ) {
+                        actions.push(Action::Favorite(side));
+                    }
+                    if !favorites.is_empty() {
+                        kit::divider(ui);
+                    }
+                    for path in favorites {
+                        if kit::menu_item(ui, Icon::Folder, path, true) {
+                            actions.push(Action::Navigate(side, path.clone(), true));
+                        }
+                    }
+                },
+            );
+            if kit::icon_button(ui, Icon::Refresh, "Refresh").clicked() {
+                actions.push(Action::Navigate(side, browser.path.clone(), false));
+            }
+            if kit::icon_button(ui, Icon::Home, "Home folder").clicked() {
+                let home = if local { local_home() } else { ".".into() };
+                actions.push(Action::Navigate(side, home, true));
+            }
+            if kit::icon_button(ui, Icon::Up, "Parent folder").clicked() {
+                let path = PathBuf::from(&browser.path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "/".into());
+                actions.push(Action::Navigate(side, path, true));
+            }
+            ui.add_enabled_ui(!browser.history.is_empty(), |ui| {
+                if kit::icon_button(ui, Icon::ChevronLeft, "Back").clicked() {
+                    actions.push(Action::Back(side));
+                }
             });
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(kit::strong(if local { "This computer" } else { shown }))
+                        .truncate(),
+                );
+            });
+        });
+    });
+    if browser.show_location {
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - 60.0;
+            let r = kit::input(ui, &mut browser.edit_path, "Full path of a folder", w);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Path"));
+            if ui.add(kit::button("Go").small()).clicked()
+                || r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            {
+                actions.push(Action::Navigate(side, browser.edit_path.clone(), true));
+            }
+        });
     }
     egui::ScrollArea::horizontal()
         .id_salt(("breadcrumbs", side == Side::Remote))
+        .stick_to_right(true)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.small_button("/").clicked() {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let crumb = |ui: &mut egui::Ui, text: &str| {
+                    let c = pal(ui).muted;
+                    ui.add(egui::Button::new(RichText::new(text).size(12.5).color(c)).frame(false))
+                        .clicked()
+                };
+                if crumb(ui, "/") {
                     actions.push(Action::Navigate(side, "/".into(), true));
                 }
                 let mut prefix = String::new();
-                for name in browser.path.split('/').filter(|s| !s.is_empty()) {
+                for (i, name) in browser
+                    .path
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .enumerate()
+                {
                     prefix.push('/');
                     prefix.push_str(name);
-                    ui.weak("/");
-                    if ui.small_button(name).clicked() {
+                    if i > 0 {
+                        let c = pal(ui).border_strong;
+                        ui.label(RichText::new("/").size(12.5).color(c));
+                    }
+                    if crumb(ui, name) {
                         actions.push(Action::Navigate(side, prefix.clone(), true));
                     }
                 }
             })
         });
-    if !compact_toolbar {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    browser.ready,
-                    egui::Button::new(if favorites.contains(&browser.path) {
-                        "Remove favorite"
-                    } else {
-                        "Favorite"
-                    }),
-                )
-                .clicked()
-            {
-                actions.push(Action::Favorite(side));
-            }
-            egui::ComboBox::from_id_salt(("favorites", side == Side::Remote))
-                .selected_text("Favorite folders")
-                .show_ui(ui, |ui| {
-                    for path in favorites {
-                        if ui.selectable_label(false, path).clicked() {
-                            actions.push(Action::Navigate(side, path.clone(), true));
-                        }
-                    }
-                });
-        });
-    }
-    ui.horizontal_wrapped(|ui| {
-        let usable = browser.ready && (side == Side::Local || availability.daemon);
-        let operations = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
-            if ui.add_enabled(usable, egui::Button::new("New folder")).clicked() {
-                actions.push(Action::Edit(side, None)); ui.close();
-            }
-            if ui.add_enabled(usable && side == Side::Local && browser.selected.len() == 1, egui::Button::new("Rename"))
-                .on_disabled_hover_text("Select one local item. Remote rename is refused because concurrent writers could overwrite another item.").clicked() {
-                actions.push(Action::Edit(side, browser.selected.first().cloned())); ui.close();
-            }
-        };
-        if compact_toolbar {
-            ui.menu_button("Actions", |ui| {
-                operations(ui, actions);
-                if side == Side::Local && ui.button("Browse local folder…").clicked() {
-                    actions.push(Action::Dialog(DialogRequest::BrowseLocal)); ui.close();
-                }
-                if ui.button("Edit location").clicked() { browser.show_location = true; ui.close(); }
-                if ui.add_enabled(browser.ready, egui::Button::new(if favorites.contains(&browser.path) { "Remove favorite" } else { "Favorite this folder" })).clicked() {
-                    actions.push(Action::Favorite(side)); ui.close();
-                }
-                for path in favorites {
-                    if ui.button(path).clicked() { actions.push(Action::Navigate(side, path.clone(), true)); ui.close(); }
-                }
-            });
-        } else { operations(ui, actions); }
-        if ui.add_enabled(usable && availability.transfers && !browser.selected.is_empty(), egui::Button::new(if side == Side::Local { "Upload selected" } else { "Download selected" }))
-            .on_hover_text(if side == Side::Local { "Upload to the remote folder. Selected folders include their contents." } else { "Download into the local folder. Selected folders include their contents." }).clicked() {
-            actions.push(Action::Transfer(side));
-        }
-    });
-    if side == Side::Remote && !availability.daemon {
-        ui.colored_label(
-            crate::theme::error(ui),
-            "Remote actions unavailable. Check daemon compatibility, host identity, and the selected site.",
-        );
-    }
-    if browser.loading {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label("Loading directory…");
-        });
-    }
     if let Some(error) = &browser.error {
-        ui.colored_label(crate::theme::error(ui), error);
         let lower = error.to_lowercase();
-        if lower.contains("mismatch") {
-            ui.weak("Security stop. Inspect Device Details and verify the host identity independently before reconnecting.");
-        } else if lower.contains("identity")
-            || lower.contains("pinned")
-            || lower.contains("unverified")
+        let plain = if lower.contains("mismatch") {
+            "Security stop: this device's identity changed. Review it on the device's page before you connect."
+        } else if ["identity", "pinned", "unverified"]
+            .iter()
+            .any(|w| lower.contains(w))
         {
-            ui.weak("Open Device Details for the existing host-key trust workflow. Verify the fingerprint independently before pinning it.");
-        }
+            "This device's identity is not verified yet. Verify it on the device's page first."
+        } else if lower.contains("no such file") || lower.contains("no longer exists") {
+            "This folder does not exist."
+        } else {
+            "This folder could not be opened."
+        };
+        kit::notice(
+            ui,
+            Level::Bad,
+            &format!("{plain}{}{error}", crate::view::DETAILS),
+            false,
+        );
     }
     let compact = ui.available_width() < 510.0;
     let type_width = if ui.available_width() >= 500.0 {
@@ -1294,6 +1486,9 @@ fn browser_ui(
         75.0,
         date_width,
     ];
+    if browser.error.is_some() {
+        return;
+    }
     // Horizontal scrolling preserves usable columns in smaller windows.
     egui::ScrollArea::horizontal()
         .id_salt(("file-columns", side == Side::Remote))
@@ -1318,18 +1513,39 @@ fn browser_ui(
                         format!(
                             "{label} {}",
                             if browser.descending {
-                                "(desc)"
+                                "\u{2193}"
                             } else {
-                                "(asc)"
+                                "\u{2191}"
                             }
                         )
                     } else {
                         label.into()
                     };
-                    if ui
-                        .add_sized([widths[index], 26.0], egui::Button::new(text).truncate())
-                        .clicked()
-                    {
+                    let (rect, r) = ui
+                        .allocate_exact_size(egui::vec2(widths[index], 24.0), egui::Sense::click());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            true,
+                            format!("Sort by {label}"),
+                        )
+                    });
+                    let c = if r.hovered() || r.has_focus() {
+                        pal(ui).text
+                    } else {
+                        pal(ui).muted
+                    };
+                    // Over their cells: names on the left, the rest centered.
+                    let (at, align) = if index == 0 {
+                        (
+                            rect.left_center() + egui::vec2(12.0, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                        )
+                    } else {
+                        (rect.center(), egui::Align2::CENTER_CENTER)
+                    };
+                    ui.painter().text(at, align, text, medium(12.0), c);
+                    if r.clicked() {
                         if browser.sort == sort {
                             browser.descending = !browser.descending;
                         } else {
@@ -1341,23 +1557,34 @@ fn browser_ui(
                 }
             });
             let entries: Vec<_> = browser.sorted().into_iter().cloned().collect();
+            let row_height = ui.spacing().interact_size.y;
             egui::ScrollArea::vertical()
                 .id_salt(("file-rows", side == Side::Remote))
                 .max_height(
-                    (availability.pane_height - if compact_toolbar { 185.0 } else { 255.0 })
-                        .max(70.0),
+                    // Room for the line and the button below the list.
+                    (ui.available_height() - 62.0).max(70.0),
                 )
                 .min_scrolled_height(70.0)
-                .show_rows(ui, 30.0, entries.len(), |ui, range| {
+                .auto_shrink([false, false])
+                .show_rows(ui, row_height, entries.len(), |ui, range| {
                     for index in range {
                         let entry = &entries[index];
                         ui.horizontal(|ui| {
                             let selected = browser.selected.contains(&entry.name);
+                            if selected {
+                                let row = egui::Rect::from_min_size(
+                                    ui.cursor().min,
+                                    egui::vec2(ui.available_width(), row_height),
+                                );
+                                let fill = pal(ui).border_strong;
+                                ui.painter().rect_filled(row, 8, fill);
+                            }
                             let response = ui.add_sized(
-                                [widths[0], 30.0],
+                                [widths[0], row_height],
                                 egui::Button::new((RichText::new(&entry.name), egui::Atom::grow()))
                                     .selected(selected)
-                                    .frame_when_inactive(selected)
+                                    .fill(egui::Color32::TRANSPARENT)
+                                    .stroke(egui::Stroke::NONE)
                                     .truncate()
                                     .sense(egui::Sense::click_and_drag()),
                             );
@@ -1460,31 +1687,60 @@ fn browser_ui(
                     }
                 });
         });
-    if browser.ready && browser.entries.is_empty() {
-        ui.label("This folder is empty.");
-    }
-    ui.weak(if side == Side::Local {
-        "Drop remote items here to download"
-    } else {
-        "Drop local items here to upload"
+    let count = browser
+        .entries
+        .iter()
+        .filter(|e| !lablink_files::fs::is_staging_name(&e.name))
+        .count();
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (text, icon) = if local {
+                ("Upload", Icon::Upload)
+            } else {
+                ("Download", Icon::Download)
+            };
+            let can = usable && availability.transfers && !browser.selected.is_empty();
+            let b = if browser.selected.is_empty() {
+                kit::button(text)
+            } else {
+                kit::primary(text)
+            };
+            if ui
+                .add_enabled(can, b.icon(icon).small())
+                .on_hover_text(if local {
+                    "Copy to the folder open on the device. Folders include everything in them."
+                } else {
+                    "Copy to the folder open on this computer. Folders include everything in them."
+                })
+                .on_disabled_hover_text(if cfg!(target_os = "macos") {
+                    "Select files or folders first. Command or Shift selects several."
+                } else {
+                    "Select files or folders first. Ctrl or Shift selects several."
+                })
+                .clicked()
+            {
+                actions.push(Action::Transfer(side));
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // Below the list, never above it: the list is read again after
+                // every transfer, and a row must not move under the pointer.
+                if browser.loading {
+                    return kit::busy(ui, "Loading\u{2026}");
+                }
+                kit::small(
+                    ui,
+                    match (browser.ready, count, browser.selected.len()) {
+                        (false, ..) => String::new(),
+                        (_, 0, _) => "This folder is empty".into(),
+                        (_, 1, 0) => "1 item".into(),
+                        (_, n, 0) => format!("{n} items"),
+                        (_, n, s) => format!("{s} of {n} selected"),
+                    },
+                );
+            });
+        });
     });
-    if browser.selected.iter().any(|name| {
-        browser
-            .entries
-            .iter()
-            .any(|e| &e.name == name && e.kind == Kind::Directory)
-    }) {
-        ui.small("Folders include their contents recursively.");
-    }
-    ui.weak(format!(
-        "{} items · {} selected",
-        browser
-            .entries
-            .iter()
-            .filter(|e| !lablink_files::fs::is_staging_name(&e.name))
-            .count(),
-        browser.selected.len()
-    ));
 }
 fn local_home() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/".into())
@@ -1736,5 +1992,101 @@ mod tests {
         files.drain();
         assert_eq!(files.local.generation, generation);
         assert_eq!(files.local.path, "/nonexistent/first");
+    }
+
+    #[test]
+    fn a_selection_outlives_the_same_folder_but_not_a_deleted_file_or_another_folder() {
+        let (mut files, tx) = workspace();
+        files.remote.selected = ["kept".to_string(), "deleted".into()].into();
+        let mut listed = |path: &str| {
+            tx.send(Event::Listed {
+                generation: files.remote.generation,
+                device: "first-device".into(),
+                side: Side::Remote,
+                result: Ok(Listing {
+                    path: path.into(),
+                    entries: vec![lablink_files::Entry {
+                        name: "kept".into(),
+                        kind: Kind::File,
+                        size: Some(1),
+                        modified: None,
+                    }],
+                }),
+            })
+            .unwrap();
+            files.drain();
+            files.remote.selected.iter().cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(listed("/remote/first"), ["kept"]);
+        assert!(listed("/remote/second").is_empty());
+    }
+
+    /// A row that moves while its folder is read again is a click on the wrong
+    /// file: the list is read again by itself after every transfer.
+    #[test]
+    fn rows_stay_in_place_while_a_folder_is_read_again() {
+        fn find(shape: &egui::Shape, text: &str) -> Option<f32> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.y),
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, text)),
+                _ => None,
+            }
+        }
+        let mut browser = Browser {
+            path: "/data".into(),
+            ..Default::default()
+        };
+        browser.entries = ["tree", "up"]
+            .map(|name| lablink_files::Entry {
+                name: name.into(),
+                kind: Kind::Directory,
+                size: None,
+                modified: None,
+            })
+            .into();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut at = |loading: bool| {
+            (browser.loading, browser.ready) = (loading, !loading);
+            let mut shapes = vec![];
+            for _ in 0..4 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560.0, 600.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    browser_ui(
+                        ui,
+                        &mut browser,
+                        Side::Remote,
+                        ("lab/robot", "robot"),
+                        &[],
+                        Availability {
+                            daemon: true,
+                            transfers: true,
+                        },
+                        &mut vec![],
+                    )
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            ["tree", "up", "Loading\u{2026}", "Download"]
+                .map(|t| shapes.iter().find_map(|s| find(&s.shape, t)))
+        };
+        let (before, during) = (at(false), at(true));
+        assert!(before[0].is_some() && before[1].is_some(), "{before:?}");
+        assert!(before[2].is_none() && during[2].is_some(), "{during:?}");
+        assert_eq!(before[..2], during[..2]);
+        assert_eq!(before[3], during[3]);
+        // Rows are as far apart as the scroll area assumes, so a long list
+        // scrolls evenly.
+        let step = before[1].unwrap() - before[0].unwrap();
+        let spacing = ctx.global_style().spacing.clone();
+        let assumed = spacing.interact_size.y + spacing.item_spacing.y;
+        assert!((step - assumed).abs() < 0.5, "{step} {assumed}");
     }
 }

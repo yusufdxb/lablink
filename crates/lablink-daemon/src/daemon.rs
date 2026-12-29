@@ -6,7 +6,8 @@
 //!
 //! Long-lived tasks: IPC accept loop, discovery coordinator, persistence,
 //! netlink monitor, network-change debouncer, mDNS consumer (+1 per browsed
-//! service type), and one monitor per tracked device. Short-lived tasks: one
+//! service type), the ROS connection watcher, and one monitor per tracked
+//! device. Short-lived tasks: one
 //! per IPC connection (capped) and bounded scan workers during discovery.
 
 use crate::discovery::DiscoverCmd;
@@ -31,7 +32,7 @@ pub struct RunOptions {
     pub config: Config,
     pub socket: PathBuf,
     pub state_dir: PathBuf,
-    /// Subscribe to rtnetlink events.
+    /// Subscribe to the kernel's network change events.
     pub netlink: bool,
     /// Allow mDNS (also requires `daemon.mdns` in the config).
     pub mdns: bool,
@@ -245,6 +246,9 @@ pub async fn run(opts: RunOptions) -> Result<(), String> {
     } else {
         None
     };
+    let tailnets = cfg.followed_tailnets();
+    // Tests replace all network access; ROS checks would bypass that.
+    let real_network = opts.prober.is_none();
     let prober: Arc<dyn Prober> = match opts.prober {
         Some(p) => p,
         None => Arc::new(RealProber {
@@ -254,6 +258,7 @@ pub async fn run(opts: RunOptions) -> Result<(), String> {
             mdns: mdns.clone(),
             ssh_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             reuse_control_master: cfg.ssh.reuse_control_master,
+            tailnets: crate::tailnet::Tailnets::new(&tailnets),
         }),
     };
 
@@ -289,10 +294,19 @@ pub async fn run(opts: RunOptions) -> Result<(), String> {
     for name in state.reg().device_names() {
         tracker.spawn(crate::monitor::run(state.clone(), name));
     }
+    for t in &tailnets {
+        tracker.spawn(crate::tailnet::follow(state.clone(), t.id.clone()));
+    }
+    if real_network {
+        tracker.spawn(crate::ros::run(state.clone()));
+        tracker.spawn(crate::ros::run_relays(state.clone()));
+    }
     let netchange = Arc::new(Notify::new());
     if opts.netlink {
         tracker.spawn(netlink_task(state.clone(), netchange.clone()));
         tracker.spawn(netchange_task(state.clone(), netchange.clone()));
+        #[cfg(target_os = "macos")]
+        tracker.spawn(sleep_task(state.clone(), netchange.clone()));
     }
     if let Some(m) = &mdns {
         let (stx, mut srx) = mpsc::channel(64);
@@ -404,7 +418,7 @@ async fn netlink_task(state: Arc<State>, netchange: Arc<Notify>) {
     let mut mon = match netlink::Monitor::new() {
         Ok(m) => m,
         Err(e) => {
-            tracing::warn!(error = %e, "rtnetlink monitor unavailable; network changes will only be noticed by periodic discovery");
+            tracing::warn!(error = %e, "network change monitor unavailable; network changes will only be noticed by periodic discovery");
             return;
         }
     };
@@ -441,7 +455,9 @@ async fn netlink_task(state: Arc<State>, netchange: Arc<Notify>) {
                             wake.extend(reg.observe(&o, "neighbor", None, now));
                         }
                     }
-                    NetEvent::Address { .. } | NetEvent::Link { .. } => changed = true,
+                    NetEvent::Address { .. } | NetEvent::Link { .. } | NetEvent::DefaultRoute => {
+                        changed = true
+                    }
                     NetEvent::Overrun => {
                         inc(&state.metrics.netlink_overruns);
                         changed = true;
@@ -459,10 +475,79 @@ async fn netlink_task(state: Arc<State>, netchange: Arc<Notify>) {
     }
 }
 
+/// How long this computer has been asleep since it started. Timers stand
+/// still during sleep, so this is the only trace of it. Unlike the wall
+/// clock, neither clock here is ever set.
+#[cfg(target_os = "macos")]
+fn time_asleep() -> Duration {
+    let read = |clock| {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `t` is a valid out pointer.
+        let rc = unsafe { libc::clock_gettime(clock, &mut t) };
+        if rc != 0 {
+            return Duration::ZERO;
+        }
+        Duration::new(t.tv_sec.max(0) as u64, t.tv_nsec as u32)
+    };
+    // Read in this order the difference is never too large.
+    let total = read(libc::CLOCK_MONOTONIC_RAW);
+    total.saturating_sub(read(libc::CLOCK_UPTIME_RAW))
+}
+
+/// After sleep the computer may be anywhere: check everything at once instead
+/// of when the timers that stood still run out.
+#[cfg(target_os = "macos")]
+async fn sleep_task(state: Arc<State>, netchange: Arc<Notify>) {
+    let mut before = time_asleep();
+    loop {
+        tokio::select! {
+            _ = state.cancel.cancelled() => break,
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+        let now = time_asleep();
+        let slept = now.saturating_sub(before);
+        before = now;
+        if slept >= Duration::from_secs(5) {
+            after_sleep(&state, &netchange, slept);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn after_sleep(state: &State, netchange: &Notify, slept: Duration) {
+    state.reg().event(
+        None,
+        "wake",
+        format!(
+            "this computer slept for {} s; checking everything again",
+            slept.as_secs()
+        ),
+    );
+    *state.woke.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+    let names = state.reg().monitored_names();
+    state.wake_many(names);
+    state.tailnet_wake.notify_waiters();
+    netchange.notify_one();
+}
+
+/// The part of a snapshot whose change means another network. On macOS the
+/// routing socket reports the default route too, so it counts there.
+fn network_of(reg: &Registry) -> (Vec<ipnet::IpNet>, Vec<(String, std::net::IpAddr)>) {
+    let gateways = if cfg!(target_os = "macos") {
+        reg.gateways()
+    } else {
+        Vec::new()
+    };
+    (reg.local_prefixes(), gateways)
+}
+
 /// Debounce link/address changes, then refresh the snapshot and, if the set
 /// of local prefixes changed, re-run discovery.
 async fn netchange_task(state: Arc<State>, netchange: Arc<Notify>) {
-    let mut last = state.reg().local_prefixes();
+    let (mut last, mut last_gateways) = network_of(&state.reg());
     loop {
         tokio::select! {
             _ = state.cancel.cancelled() => break,
@@ -479,14 +564,35 @@ async fn netchange_task(state: Arc<State>, netchange: Arc<Notify>) {
         let Some(s) = state.prober.net_snapshot().await else {
             continue;
         };
-        let now_prefixes = s.local_prefixes();
+        // For a while after sleep every change counts: Wi-Fi often comes back
+        // with the address it had.
+        let woke = {
+            let mut w = state.woke.lock().unwrap_or_else(|p| p.into_inner());
+            *w = w.filter(|t| t.elapsed() < Duration::from_secs(60));
+            w.is_some()
+        };
         let mut reg = state.reg();
         let obs = reg.set_snapshot(s);
+        let (now_prefixes, now_gateways) = network_of(&reg);
         let mut wake = Vec::new();
         for (o, src) in obs {
             wake.extend(reg.observe(&o, &src, None, now_ms()));
         }
-        if now_prefixes != last {
+        let moved = now_prefixes != last;
+        let rerouted = now_gateways != last_gateways;
+        if rerouted && !moved {
+            let list: Vec<String> = now_gateways
+                .iter()
+                .map(|(i, ip)| format!("{ip} on {i}"))
+                .collect();
+            reg.event(
+                None,
+                "network_change",
+                format!("default gateways are now [{}]", list.join(", ")),
+            );
+        }
+        last_gateways = now_gateways;
+        if moved {
             let added: Vec<String> = now_prefixes
                 .iter()
                 .filter(|p| !last.contains(p))
@@ -507,6 +613,8 @@ async fn netchange_task(state: Arc<State>, netchange: Arc<Notify>) {
                 ),
             );
             last = now_prefixes;
+        }
+        if moved || rerouted || woke {
             wake.extend(reg.monitored_names());
             drop(reg);
             let _ = state.discover_tx.try_send(DiscoverCmd {
@@ -514,6 +622,10 @@ async fn netchange_task(state: Arc<State>, netchange: Arc<Notify>) {
                 reason: "network_change",
                 reply: None,
             });
+            state.ros_wake.notify_one();
+            if cfg!(target_os = "macos") {
+                state.tailnet_wake.notify_waiters();
+            }
         } else {
             drop(reg);
         }
@@ -522,5 +634,50 @@ async fn netchange_task(state: Arc<State>, netchange: Arc<Notify>) {
         state.wake_many(wake);
         state.after_update();
         state.request_persist();
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod sleep_tests {
+    use super::*;
+
+    #[test]
+    fn time_asleep_stands_still_while_awake() {
+        let before = time_asleep();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(time_asleep().saturating_sub(before) < Duration::from_millis(20));
+    }
+
+    #[tokio::test]
+    async fn waking_up_checks_every_device_and_tailnet_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::testing::fast_config("devices:\n- name: box\n  hostnames: [box]\n");
+        let (tx, _rx) = mpsc::channel(8);
+        let file = |n: &str| dir.path().join(n);
+        let state = State::new(
+            cfg.clone(),
+            Registry::new(cfg, file("known_hosts")),
+            Store::open(&file("cache.db"), 10).unwrap().0,
+            crate::testing::FakeNet::new(&[]),
+            tx,
+            CancellationToken::new(),
+            Paths {
+                socket: file("s"),
+                state_dir: dir.path().into(),
+                db: file("cache.db"),
+                known_hosts: file("known_hosts"),
+            },
+        );
+        let netchange = Notify::new();
+        let tailnets = state.tailnet_wake.notified();
+        tokio::pin!(tailnets);
+        tailnets.as_mut().enable();
+        after_sleep(&state, &netchange, Duration::from_secs(3600));
+        let device = state.waker("default/box");
+        let all = async { tokio::join!(device.notified(), netchange.notified(), tailnets) };
+        tokio::time::timeout(Duration::from_secs(1), all)
+            .await
+            .expect("all were woken");
+        assert!(state.woke.lock().unwrap().is_some());
     }
 }

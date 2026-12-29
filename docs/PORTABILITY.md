@@ -1,68 +1,67 @@
 # Portability
 
-LabLink is built, packaged and tested for Linux: Ubuntu 20.04, 22.04 and
-24.04 on x86_64 (the `.deb`, the installer and `lablink update`), and the
-CLI and daemon also build for aarch64 Linux. **macOS runs LabLink but is not
-packaged**: the CLI and daemon build and run from source, and CI builds and
-tests them on macOS (the `macos` job), with the gaps listed below. This page
-says what works on macOS today, what does not, and where the line runs
-between the generic core and the platform layer.
+LabLink is built, packaged and tested for Ubuntu 20.04, 22.04 and 24.04 on
+x86_64 (the `.deb`, the installer and `lablink update`) and for macOS on Apple
+silicon (`LabLink.app` in a disk image, [MACOS.md](MACOS.md)). The CLI and
+daemon also build for aarch64 Linux. This page says where the line runs
+between the generic core and the platform layer, and what differs on macOS.
 
 ## macOS today
 
-CI (`macos` job, macOS 15 on Apple silicon) builds `lablink-core`,
-`lablink-ssh`, `lablink-files`, `lablink-cli` and `lablink-daemon` with all
-targets and runs their tests. macOS has its own code for the private-path
-check (`core/paths.rs`, ACLs) and atomic no-replace renames
-(`files/fs.rs`, `renameatx_np`).
+CI (`macos` job, Apple silicon) builds the whole workspace and runs its tests.
+macOS has its own code for the private-path check (`core/paths.rs`, ACLs),
+atomic no-replace renames (`files/fs.rs`, `renameatx_np`), the network
+(`lablink-platform`, `lablink-discovery`), the service (`setup/launchd.rs`),
+the app's menus, terminals and panels (`gui/app/mac.rs`, `gui/term.rs`) and ROS
+(`ros/mac.rs`, `ros/managed.rs`, [MACOS_ROS.md](MACOS_ROS.md)). The security
+model is the same as on Linux: it lives in the generic code.
 
-**Works** (the tests for these pass on macOS in CI): configuration and its
-validation, sites, host-key pinning and trust, identity-attack handling,
-`status`, `devices`, `inspect`, `resolve`, `ssh`, `exec` (including piped
-stdin), `trust`, `forget`, `doctor`, `version`, file transfers (the SFTP
-engine behind `lablink-files`; the desktop app on top of it is not covered),
-and the daemon's monitoring, scanning and startup on the networks you allow.
-The security model is the same as on Linux: it lives in the generic code.
+**The network on macOS** (since the macOS build of 0.4.5): interfaces, addresses, the neighbor
+table, default gateways and their MACs are read from the system directly
+(`getifaddrs`, routing `sysctl`). A routing socket reports interface, address
+and default-route changes, so Wi-Fi and VPN changes are noticed within about
+two seconds, as with rtnetlink on Linux. When the Mac wakes from sleep the
+daemon checks every device and tailnet within two seconds, and for a minute
+treats any network event as a change. AirDrop's interfaces (`awdl0`, `llw0`)
+are ignored. Process figures in `lablink metrics` come from `proc_pidinfo`
+and `getrusage`; the heap figures exist only with glibc. ICMP works without
+privileges.
 
-**Does not work, or works partly:**
+**Programs in `/Applications`** can be run by LabLink although macOS lets the
+group `admin` write that directory. This is limited to root's own
+`/Applications` and to app bundles in it that belong to you or root and that
+no group or other user can write. Administrators can become root anyway, so
+this trusts nobody new. Configuration and state files in there stay refused.
 
-`lablink update --check`, Bash completion with bash 3.2 and `lablink update
---hold` are fixed or new since 0.4.4: on macOS they work from the next release
-on.
+**Coming from LabLink 0.3 for macOS:** its configuration (with `remote:` and
+`identity_file:`) and its state directory are used unchanged, and 0.3.1 still
+reads both afterwards. Two differences: the lock file gets mode 0600, and
+files of the 0.3 `remote/` and `gateway/` directories are left alone and not
+used.
 
-| Area | On macOS | Why |
-|---|---|---|
-| Installation and upgrade | no package; `lablink update --check` reports a newer release, but `lablink update` refuses ("supports Linux (Ubuntu) only") and so does the installer | the `.deb` and `install-linux.sh` are Linux-only |
-| Service management | `lablink install-service`, `lablink init` service step and the desktop app's Start button need systemd; nothing installs a launchd agent | `lablink-setup::service` is systemd only |
-| Discovery: network changes | no rtnetlink: no interface/address snapshot and no change events, so the daemon falls back to periodic discovery | `lablink-discovery::netlink` is Linux-only |
-| Discovery: site hints | no Wi-Fi SSID and no gateway MAC from `/proc`; site detection has fewer signals and may stay UNKNOWN where Linux would be ACTIVE | `lablink-platform` reads `/proc` and wireless extensions |
-| Daemon metrics | `lablink metrics` has no process memory, thread, descriptor or CPU figures: `?` in text, `null` in JSON; everything else is reported | read from `/proc/self` |
-| Desktop app | not built or tested by CI on macOS; "Open in terminal" knows only Linux terminals | `lablink-gui::term` |
-| Completion | works with the system bash 3.2, but words appear in alphabetical order | `complete -o nosort` needs bash 4.4 |
+**The neighbor table.** Current macOS leaves ARP and NDP entries out of what
+programs that are not Apple's read, without an error, also from `arp` and
+`ndp` when such a program starts them, and also with the Local Network
+permission (seen on macOS 27.3; not in every process). LabLink uses the
+entries where it gets them. Where it does not, devices have no MAC address,
+listening finds only what announces itself by mDNS, and a scan you allow finds
+the rest; a site is recognized by its network, interface and gateway address.
 
-## Installing and upgrading on macOS
+**The Local Network permission.** Without it the kernel answers "no route to
+host" for every neighbor at once. LabLink tells this apart from a device that
+is off and says where to allow it. Programs started in Terminal are exempt, so
+a test there does not show it.
 
-There is no macOS package. Build the CLI and daemon from a release tag
-(Rust from [rustup](https://rustup.rs); `rust-toolchain.toml` selects the
-compiler):
+**Differs or is missing:**
 
-```bash
-git clone https://github.com/yusufdxb/lablink && cd lablink
-git checkout v0.4.4                      # the release you want, never an untagged main
-cargo build --release --locked -p lablink-cli -p lablink-daemon
-install -m 755 target/release/lablink target/release/lablinkd ~/.local/bin/
-```
-
-To upgrade: stop the running `lablinkd`, check out the new tag, build and
-install the same way, start `lablinkd` again, and check that
-`lablink version` shows the same version and commit for the CLI and the
-daemon. Configuration, devices and pinned keys stay in
-`~/.config/lablink` and `~/.local/state/lablink` (the XDG layout, the same
-as on Linux). Read the CHANGELOG's `Behaviour changes` first
-([COMPATIBILITY.md](COMPATIBILITY.md)); a machine that must stay on a
-version simply is not rebuilt (and, where `lablink update` is used, see
-`lablink update --hold`). The daemon is not started at login unless you add
-a launchd agent yourself.
+| Area | On macOS |
+|---|---|
+| `lablink update` | downloads nothing: `--check` reports a newer release, `--app PATH` installs one you have, `--rollback` goes back |
+| Site hints | no Wi-Fi name: macOS gives it only with the Location permission, which LabLink does not ask for |
+| Heap figures in `lablink metrics` | glibc only |
+| ROS on the Mac as the robot | not supported |
+| Bash completion | words in alphabetical order (the system's bash is 3.2) |
+| Signature | unsigned preview, no Developer ID and not notarized; see [MACOS.md](MACOS.md) |
 
 ## Generic (no OS assumptions)
 
@@ -81,17 +80,19 @@ The security model (host-key pinning, explicit trust, scan permission,
 local-only IPC, sites never changing trust) lives entirely in the generic
 part.
 
-## Platform-specific (Linux implementation; macOS status above)
+## Platform-specific
 
-| Concern | Where | Linux implementation | What another OS needs |
+| Concern | Where | Linux implementation | What another OS needs (macOS has it) |
 |---|---|---|---|
-| Interfaces, addresses, neighbor table, change events | `lablink-discovery::netlink` | rtnetlink dumps and multicast monitor | e.g. `getifaddrs`, routing sockets (`PF_ROUTE`), the ARP/NDP table via `sysctl` |
-| Default gateways | `lablink-platform::default_routes` | `/proc/net/route` | routing table via `sysctl` / routing socket |
-| Gateway and neighbor MACs | `lablink-platform::arp_mac`, netlink neighbors | `/proc/net/arp`, rtnetlink | ARP table via `sysctl` |
-| Wi-Fi SSID (a site hint) | `lablink-platform::ssid` | `SIOCGIWESSID` (cfg80211 wireless extensions) | CoreWLAN or equivalent; may need location permission |
-| Unprivileged ICMP | `lablink-discovery::probe` | `SOCK_DGRAM`/`IPPROTO_ICMP` (`net.ipv4.ping_group_range`) | also available on macOS; IPv6 handled like IPv4 |
+| Interfaces, addresses, neighbor table, change events | `lablink-discovery::netlink` | rtnetlink dumps and multicast monitor | done for macOS in `lablink-discovery::macos`: `getifaddrs`, `PF_ROUTE`, `sysctl` |
+| Default gateways | `lablink-platform::default_routes` | `/proc/net/route` | done for macOS in `lablink-platform::macos` (`NET_RT_FLAGS`) |
+| Gateway and neighbor MACs | `lablink-platform::arp_mac`, netlink neighbors | `/proc/net/arp`, rtnetlink | done for macOS, same table |
+| Wi-Fi SSID (a site hint) | `lablink-platform::ssid` | `SIOCGIWESSID` (cfg80211 wireless extensions) | not on macOS: needs the Location permission |
+| Unprivileged ICMP | `lablink-discovery::probe` | `SOCK_DGRAM`/`IPPROTO_ICMP` (`net.ipv4.ping_group_range`) | done for macOS, which leaves the checksum and the IP header to the program |
+| Recovery after sleep | `lablink-daemon::daemon` (macOS only) | timers | done for macOS: compares the clocks that do and do not count sleep |
+| The `tailscale` command | `lablink-daemon::tailscale_cli` | `PATH` | done for macOS: the Tailscale app, by its code signature |
 | mDNS | `lablink-discovery::mdns` (`mdns-sd`) | portable | portable |
-| Service management | `lablink-setup::service` | systemd user units (`systemctl --user`) | launchd agents (`~/Library/LaunchAgents`) |
+| Service management | `lablink-setup::service`, `launchd` | systemd user units (`systemctl --user`) | launchd agents (done) |
 | Local network list for setup | `lablink-setup::ifaces` | `getifaddrs` + `/sys/class/net` | `getifaddrs` + OS interface metadata |
 | Terminal launching | `lablink-gui::term` | `x-terminal-emulator`, GNOME Terminal, Konsole, ... | `open -a Terminal` / AppleScript |
 | File locations | `lablink-core::paths` | XDG directories, `$XDG_RUNTIME_DIR`, private state-directory socket fallback | `~/Library/Application Support`, `~/Library/Caches`, a per-user socket directory |

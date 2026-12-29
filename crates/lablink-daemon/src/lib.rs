@@ -8,9 +8,13 @@ pub mod metrics;
 pub mod monitor;
 pub mod probe;
 pub mod registry;
+pub mod relay;
+pub mod ros;
 pub mod services;
 pub mod state;
 pub mod store;
+pub mod tailnet;
+mod tailscale_cli;
 pub mod testing;
 
 pub use daemon::{run, RunOptions};

@@ -1,5 +1,8 @@
 # Installing LabLink
 
+For macOS on Apple Silicon (app, service, updates and removal), see
+[MACOS.md](MACOS.md). The rest of this page is for Linux.
+
 ## One-command installation
 
 Supported: **Ubuntu 20.04, 22.04 and 24.04 LTS on x86_64 (AMD64)**.
@@ -121,6 +124,34 @@ lablink version
 
 An old daemon can otherwise remain running after a package upgrade;
 security-sensitive commands refuse to use it until you restart it.
+
+### Installing a package you were given, and going back
+
+For a package that the installer does not select, such as a pre-release from
+the [releases page](https://github.com/yusufdxb/lablink/releases) or a release
+candidate. Put the `.deb` and its `SHA256SUMS` into one folder, and replace
+`<version>`:
+
+```bash
+sha256sum --ignore-missing --strict -c SHA256SUMS
+cp -a ~/.config/lablink ~/lablink-config-before
+cp -a ~/.local/state/lablink ~/lablink-state-before
+sudo apt-get install --reinstall ./lablink_<version>_amd64.deb
+systemctl --user daemon-reload && systemctl --user restart lablinkd
+lablink version                  # both lines name the same commit
+```
+
+To go back, install the earlier package. Devices, host-key pins and sites are
+stored the same way in both, so the two copies are only a safety net:
+
+```bash
+sudo apt-get install --allow-downgrades --reinstall ./lablink_0.4.4_amd64.deb
+systemctl --user daemon-reload && systemctl --user restart lablinkd
+```
+
+Versions before 0.4.5 do not know that named topics rule out DDS. Before
+going back to one, set robots with `--send` topics to the relay:
+`lablink ros connect <robot> --mode relay --allow relay`.
 
 ### Moving from a tarball or source installation
 

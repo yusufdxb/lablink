@@ -140,18 +140,11 @@ fn ssh_shim(bin: &Path, ssh: &Path) -> std::io::Result<std::ffi::OsString> {
     }
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(bin)?;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(bin.join("ssh"))?;
-    write!(
-        f,
-        "#!/bin/sh\nexec '{}' -F /dev/null \"$@\"\n",
-        ssh.display()
+    lablink_core::program::write_executable(
+        &bin.join("ssh"),
+        format!("#!/bin/sh\nexec '{}' -F /dev/null \"$@\"\n", ssh.display()),
+        0o700,
     )?;
-    f.sync_all()?;
     let mut dirs = vec![bin.to_path_buf()];
     dirs.extend(std::env::split_paths(&lablink_core::program::search_path()));
     std::env::join_paths(dirs).map_err(std::io::Error::other)
@@ -216,6 +209,36 @@ pub fn existing_identity() -> Option<PathBuf> {
         .find(|p| p.is_file() && public_path(p).is_file())
 }
 
+/// The daemon's own way into a tailnet, `tailscale [--socket=S] nc IP PORT`,
+/// in words that need no quoting. It only carries the connection: the host key
+/// is checked against the approved one all the same. A gateway is refused.
+fn tailnet_proxy(p: &str) -> bool {
+    let w: Vec<&str> = p.split(' ').collect();
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.+/-=".contains(&b))
+    };
+    // macOS: the command is inside the Tailscale app, at this one place.
+    let app = [
+        "/usr/bin/env",
+        "TAILSCALE_BE_CLI=1",
+        crate::init::TAILSCALE_APP,
+    ];
+    if cfg!(target_os = "macos") && w.starts_with(&app) {
+        return tailnet_proxy(&format!("tailscale {}", w[app.len()..].join(" ")));
+    }
+    let (binary, rest) = match w.as_slice() {
+        [b, s, rest @ ..] if s.starts_with("--socket=") => (*b, rest),
+        [b, rest @ ..] => (*b, rest),
+        [] => return false,
+    };
+    w.iter().all(|s| plain(s))
+        && Path::new(binary).file_name() == Some("tailscale".as_ref())
+        && matches!(rest, ["nc", ip, port]
+            if ip.parse::<std::net::Ipv4Addr>().is_ok() && port.parse::<u16>().is_ok())
+}
+
 /// Resolve immediately before use and freeze only the approved pins. A
 /// subsequent daemon update cannot silently broaden this session's trust.
 pub fn pinned_target(client: &Client, plan: &Plan, dir: &Path) -> Result<Target, String> {
@@ -230,7 +253,9 @@ pub fn pinned_target(client: &Client, plan: &Plan, dir: &Path) -> Result<Target,
         || r.site_away
         || r.username.as_deref() != Some(&plan.username)
         || r.identity == IdentityState::Mismatch
-        || r.proxy_command.is_some()
+        || r.proxy_command
+            .as_deref()
+            .is_some_and(|p| !tailnet_proxy(p))
     {
         return Err("Device identity, username or site changed.".into());
     }
@@ -494,6 +519,31 @@ pub fn generated_identity(dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_daemons_own_way_into_a_tailnet_is_accepted() {
+        for p in [
+            "tailscale nc 100.64.0.7 22",
+            "/usr/bin/tailscale --socket=/run/x.sock nc 100.64.0.7 22",
+        ] {
+            assert!(tailnet_proxy(p), "{p}");
+        }
+        let app = format!(
+            "/usr/bin/env TAILSCALE_BE_CLI=1 {}",
+            crate::init::TAILSCALE_APP
+        );
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(tailnet_proxy(&format!("{app} nc 100.64.0.7 22")), mac);
+        for p in [
+            format!("{app} ssh 100.64.0.7 22"),
+            format!("{app} nc 100.64.0.7 22; true"),
+            "/usr/bin/env TAILSCALE_BE_CLI=1 /tmp/Tailscale nc 100.64.0.7 22".into(),
+            "/usr/bin/env X=1 tailscale nc 100.64.0.7 22".into(),
+            "nc 100.64.0.7 22".into(),
+        ] {
+            assert!(!tailnet_proxy(&p), "{p}");
+        }
+    }
     fn plan() -> Plan {
         Plan {
             device: "home/device-a".into(),
@@ -637,28 +687,16 @@ mod tests {
     fn ssh_shim_adds_no_config_and_comes_first_in_path() {
         let d = tempfile::tempdir().unwrap();
         let fake = d.path().join("real-ssh");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s|' \"$@\"\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        lablink_core::program::write_executable(&fake, "#!/bin/sh\nprintf '%s|' \"$@\"\n", 0o755)
+            .unwrap();
         let bin = d.path().join("bin");
         let path = ssh_shim(&bin, &fake).unwrap();
         assert_eq!(std::env::split_paths(&path).next().unwrap(), bin);
-        // A parallel test that forks while this one still holds the new
-        // script open for writing makes exec fail with ETXTBSY; retry.
-        let out = (0..50)
-            .find_map(|_| {
-                match Command::new("ssh")
-                    .env("PATH", &path)
-                    .args(["-o", "A=b c", "host"])
-                    .output()
-                {
-                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                        None
-                    }
-                    r => Some(r),
-                }
-            })
-            .expect("ssh shim stayed busy")
+        let out = Command::new("ssh")
+            .env("PATH", &path)
+            .args(["-o", "A=b c", "host"])
+            .output()
             .unwrap();
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),

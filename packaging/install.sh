@@ -61,6 +61,13 @@ chmod 644 "$desktop_tmp" "$marker_tmp"
 for b in lablink lablinkd lablink-gui; do
     install -m 755 "$here/bin/$b" "$prefix/bin/$b"
 done
+if [ -d "$here/lib/lablink" ]; then
+    mkdir -p "$prefix/lib/lablink"
+    for h in "$here"/lib/lablink/lablink-ros-relay-*; do
+        [ -f "$h" ] || continue
+        install -m 755 "$h" "$prefix/lib/lablink/$(basename "$h")"
+    done
+fi
 # 0.3 shipped a scalable SVG logo; remove it so the PNG logo is the one shown.
 rm -f "$data/icons/hicolor/scalable/apps/lablink.svg"
 for png in "$here"/share/icons/hicolor/*/apps/lablink.png; do

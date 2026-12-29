@@ -13,7 +13,8 @@ combined into a traffic-light color with human-readable reasons.
 | `ssh_auth` | `unknown`, `ok`, `failed`, `unavailable`, `disabled` | Last BatchMode login check. `unavailable` = could not be checked (network or host-key problem). `disabled` = `auth_check: false` or no SSH. |
 | `identity` | `unknown`, `unverified`, `verified`, `mismatch` | Host key at the current address: not observed yet / observed but not pinned / matches a pin / contradicts a pin (security). |
 | `services[]` | `ok`, `degraded`, `failed`, `unknown`, `disabled` | Optional per-service checks (extension point). They do not change the color. |
-| `site_state` | `active`, `away`, `unknown` | Whether you are at the device's site (see [ARCHITECTURE.md](ARCHITECTURE.md#sites)). AWAY devices are not probed. |
+| `site_state` | `active`, `away`, `unknown` | Whether you are at the device's site (see [ARCHITECTURE.md](ARCHITECTURE.md#sites)). AWAY devices are not probed, except over a tailnet: at their address in the system's tailnet, and a device with a confirmed `remote.tailscale` address, and devices `via` it, keep their live color while `site_state` is `away`. |
+| `tailnet` | `{name, online}` or absent | The Tailscale network the device is a machine of, for the machines of a tailnet and for devices of an AWAY site. `online` means that it can be used through it, also while its site is AWAY. |
 
 Each device also reports `id` (`site/name`, unique), `name` (may repeat
 across sites), `site` and `site_name`.
@@ -52,7 +53,7 @@ Evaluated in this order (`lablink_core::model::compute_color`):
 |---|---|
 | GRAY | monitoring disabled |
 | RED | identity `mismatch` (security error, regardless of reachability or site) |
-| GRAY | `site_state: away`: you are at another site (or none); the device is not checked and never counted as failed |
+| GRAY | `site_state: away` and no tailnet path (`remote.tailscale`): you are at another site (or none); the device is not checked and never counted as failed |
 | GRAY | network `offline` while `site_state: unknown`: unreachable, but the site is not confirmed, so not a failure |
 | GRAY | never located (`discovery: never_seen`) |
 | GRAY | network `unknown` (not checked yet since daemon start, searching after another host took its last address, or the gateway of a `via:` device is unusable; the reason says which) |

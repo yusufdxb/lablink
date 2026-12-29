@@ -9,6 +9,7 @@
 #   -> security-sensitive commands refuse the old daemon (exit 7), status warns
 #   -> restart the daemon -> new client and daemon agree, both robots GREEN,
 #      exec works, a new device can be adopted and trusted
+#   -> back to the old .deb: devices, pins and configuration are all still there
 #
 # Synthetic credentials only (a throwaway key and password inside disposable
 # containers on private Docker networks).
@@ -211,4 +212,27 @@ wait_for 30 'lablink status robot2 --json | grep -q "\"identity\": \"mismatch\""
 [ "$(code_of 'lablink exec robot2 true')" -eq 6 ] || fail "security stop" "exec not refused with 6"
 pass "new work after upgrade" "robot3 adopted, trusted (preview exit 7, then --yes), copy-id, GREEN; a changed host key on robot2 is a RED MISMATCH and exec exits 6"
 
-echo "all upgrade checks passed ($old_version -> $new_version on $base)"
+if ! dpkg --compare-versions "$old_version" ge 0.4.4; then
+    echo "all upgrade checks passed ($old_version -> $new_version on $base); going back is only promised for 0.4.4 and later"
+    exit 0
+fi
+
+# ---- and back to the old release, as docs/INSTALL.md says ------------------------
+as_tester 'cat ~/.config/lablink/config.yaml ~/.local/state/lablink/known_hosts' > "$out/config-before-rollback.txt"
+docker exec "$desk" bash -c "apt-get install -y -qq --allow-downgrades --reinstall $xfer/old.deb" > "$out/apt-rollback.log" 2>&1 \
+    || fail "rollback" "apt-get install of the old .deb failed, see apt-rollback.log"
+as_tester 'systemctl --user restart lablinkd'
+wait_for 30 'lablink ping' || fail "rollback" "old daemon not answering"
+vv=$(out_of 'lablink version 2>&1'); echo "$vv" > "$out/version-after-rollback.txt"
+[ "$(head -1 <<<"$vv" | awk '{print $2}')" = "$old_version" ] && ! grep -qiE 'older|different' <<<"$vv" || fail "rollback" "version output: $vv"
+docker exec "$desk" dpkg -V lablink > "$out/dpkg-verify-rollback.txt" 2>&1 || fail "rollback" "files differ from the old package, see dpkg-verify-rollback.txt"
+as_tester 'cat ~/.config/lablink/config.yaml ~/.local/state/lablink/known_hosts' | diff "$out/config-before-rollback.txt" - \
+    || fail "rollback" "configuration or pinned keys changed"
+for name in robot1 robot3; do
+    wait_for 60 "lablink status $name --json | grep -q '\"color\": \"green\"'" || fail "rollback: $name" "not GREEN: $(out_of "lablink status $name")"
+done
+[ "$(out_of 'lablink exec robot1 hostname')" = robot-up-1 ] || fail "rollback" "exec failed"
+[ "$(code_of 'lablink exec robot2 true')" -eq 6 ] || fail "rollback" "the changed host key is no longer refused"
+pass "rollback" "back on $old_version, files equal to its package; configuration and pins unchanged, also the device added meanwhile; the changed key is still refused"
+
+echo "all upgrade and rollback checks passed ($old_version -> $new_version -> $old_version on $base)"

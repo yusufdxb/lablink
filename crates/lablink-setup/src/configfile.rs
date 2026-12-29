@@ -5,6 +5,7 @@ use lablink_core::config::{Config, ConfigError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_os = "macos"))]
 const HEADER: &str = "\
 # LabLink configuration.
 #
@@ -13,6 +14,16 @@ const HEADER: &str = "\
 # the GUI settings, lablink import) comments are not kept, and the previous
 # version is saved next to it as config.yaml.bak-<UTC time>.
 # Restart the daemon after editing: systemctl --user restart lablinkd
+";
+#[cfg(target_os = "macos")]
+const HEADER: &str = "\
+# LabLink configuration.
+#
+# Hand edits are welcome: LabLink validates this file before using it
+# (`lablink check-config`). When LabLink itself rewrites it (lablink init,
+# the GUI settings, lablink import) comments are not kept, and the previous
+# version is saved next to it as config.yaml.bak-<UTC time>.
+# Restart the daemon after editing: lablink install-service
 ";
 
 /// `YYYYMMDD-HHMMSS` (UTC) for a Unix time in milliseconds.

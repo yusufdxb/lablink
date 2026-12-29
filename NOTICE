@@ -10,3 +10,7 @@ license texts in THIRD_PARTY_LICENSES.md.
 The app icon (packaging/app-icon.png and the icons built from it) is the
 default application icon of the eframe crate 0.36.2 (data/icon.png),
 Copyright the egui authors, used under MIT OR Apache-2.0.
+
+The desktop app is set in Inter (packaging/fonts/Inter.ttf), Copyright 2016
+The Inter Project Authors (https://github.com/rsms/inter), used unmodified
+under the SIL Open Font License 1.1 (packaging/fonts/Inter-OFL.txt).

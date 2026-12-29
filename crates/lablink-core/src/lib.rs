@@ -20,6 +20,7 @@ pub mod profile;
 pub mod program;
 pub mod protocol;
 pub mod site;
+pub mod tailnet;
 pub mod time;
 
 pub use config::Config;
@@ -70,9 +71,14 @@ pub fn daemon_build_status(ping: &serde_json::Value) -> &'static str {
 pub fn daemon_build_refusal(ping: &serde_json::Value) -> Option<String> {
     (daemon_build_status(ping) == "different").then(|| {
         format!(
-            "the running lablinkd is {} but this lablink is {}; the old daemon lacks security fixes in this build, so this command is refused. Run `systemctl --user restart lablinkd` (open SSH sessions are not affected), then check `lablink version`.",
+            "the running lablinkd is {} but this lablink is {}; the old daemon lacks security fixes in this build, so this command is refused. Run `{}` (open SSH sessions are not affected), then check `lablink version`.",
             printable(ping["version"].as_str().unwrap_or("an unknown version")),
-            VERSION
+            VERSION,
+            if cfg!(target_os = "macos") {
+                "lablink install-service"
+            } else {
+                "systemctl --user restart lablinkd"
+            }
         )
     })
 }

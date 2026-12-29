@@ -266,7 +266,11 @@ pub fn cmd_init(
         }
         if want_service {
             want_service = p.yes_no(
-                "Install and start the background service (systemd user service, runs as you, no root)?",
+                if cfg!(target_os = "macos") {
+                    "Install and start the background service (launchd agent, runs as you, no root)?"
+                } else {
+                    "Install and start the background service (systemd user service, runs as you, no root)?"
+                },
                 true,
             );
         }
@@ -283,6 +287,7 @@ pub fn cmd_init(
         networks: chosen,
         service: want_service,
         completions: want_completions,
+        tailscale: false,
         force,
     });
     let mut failed = false;
@@ -292,6 +297,73 @@ pub fn cmd_init(
     }
     println!("\n{}", init::WORKFLOW);
     Ok(if failed { exit::FAILURE } else { exit::OK })
+}
+
+/// The LabLink.app this `lablink` runs from (also through the PATH link).
+#[cfg(target_os = "macos")]
+pub fn installed_app() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .map_err(|e| format!("cannot find this program: {e}"))?;
+    lablink_setup::macos_app::bundle_of(&exe).ok_or_else(|| {
+        format!(
+            "{} is not inside a LabLink .app; run the installed app's own lablink",
+            exe.display()
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn cmd_install_cli(dir: Option<PathBuf>) -> R {
+    use lablink_setup::cli_link::{self, Outcome};
+    let fail = |m| Fail::new(exit::FAILURE, "install_cli", m);
+    let dir = dir.unwrap_or_else(cli_link::default_dir);
+    let exe = installed_app()
+        .map_err(fail)?
+        .join("Contents/MacOS/lablink");
+    match cli_link::install(&dir, &exe).map_err(fail)? {
+        Outcome::Created(l) => println!("linked {} -> {}", l.display(), exe.display()),
+        Outcome::AlreadyLinked(l) => println!("{} is already linked to this app", l.display()),
+    }
+    if !std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == dir)) {
+        println!(
+            "{0} is not on your PATH. Add this to ~/.zshrc, then open a new shell:\n  export PATH=\"{0}:$PATH\"",
+            dir.display()
+        );
+    }
+    Ok(exit::OK)
+}
+
+#[cfg(target_os = "macos")]
+pub fn cmd_uninstall_cli(dir: Option<PathBuf>) -> R {
+    use lablink_setup::cli_link;
+    let dir = dir.unwrap_or_else(cli_link::default_dir);
+    match cli_link::uninstall(&dir, None).map_err(|m| Fail::new(exit::FAILURE, "install_cli", m))? {
+        Some(l) => println!("removed {}", l.display()),
+        None => println!("nothing to remove in {}", dir.display()),
+    }
+    Ok(exit::OK)
+}
+
+#[cfg(target_os = "macos")]
+pub fn cmd_uninstall(purge: bool) -> R {
+    use lablink_setup::{launchd, macos_app};
+    let fail = |m| Fail::new(exit::FAILURE, "uninstall", m);
+    let plan = macos_app::Uninstall {
+        app: installed_app().map_err(fail)?,
+        home: lablink_core::paths::home(),
+        profile: launchd::current().ok(),
+        config: lablink_core::paths::default_config_path(),
+        state: lablink_core::paths::default_state_dir(),
+        purge,
+    };
+    for line in plan
+        .run(launchd::account_home().as_deref(), service::uninstall)
+        .map_err(fail)?
+    {
+        println!("{line}");
+    }
+    Ok(exit::OK)
 }
 
 use lablink_core::daemon_build_status as build_status_of;

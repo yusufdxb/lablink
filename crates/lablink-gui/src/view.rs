@@ -1,27 +1,8 @@
-//! Pure view-model helpers: color mapping, check indicators, text formatting.
+//! Pure view-model helpers: states in words, check indicators, text formatting.
 //! Nothing here touches egui layout, so it is unit-testable.
 
-use eframe::egui::Color32;
 use lablink_core::model::{AuthState, Color, DeviceStatus, IdentityState, NetworkState, PortState};
 use lablink_core::time::format_age;
-
-pub const GREEN: Color32 = crate::theme::SUCCESS;
-pub const YELLOW: Color32 = crate::theme::WARNING;
-pub const RED: Color32 = crate::theme::ERROR;
-pub const GRAY: Color32 = crate::theme::MUTED;
-/// Expected asleep/off (doctor, `availability: on_demand`): a cool blue-grey,
-/// distinct from the gray of "not located" and never red.
-pub const OFF: Color32 = Color32::from_rgb(120, 144, 180);
-
-/// Traffic-light color for the big state dot.
-pub fn state_color(c: Color) -> Color32 {
-    match c {
-        Color::Green => GREEN,
-        Color::Yellow => YELLOW,
-        Color::Red => RED,
-        Color::Gray => GRAY,
-    }
-}
 
 /// Severity of one check, independent of what the check measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,15 +11,6 @@ pub enum Level {
     Warn,
     Bad,
     Neutral,
-}
-
-pub fn level_color(l: Level) -> Color32 {
-    match l {
-        Level::Good => GREEN,
-        Level::Warn => YELLOW,
-        Level::Bad => RED,
-        Level::Neutral => GRAY,
-    }
 }
 
 /// One small dot-plus-word indicator on a device card.
@@ -90,6 +62,31 @@ pub fn indicators(d: &DeviceStatus) -> [Indicator; 4] {
     ]
 }
 
+/// A state word of `lablink status` as a sentence would have it.
+pub fn plain(word: &str) -> String {
+    match word {
+        "-" => "Not used".into(),
+        "OK" => "Works".into(),
+        "WARN" => "Warning".into(),
+        "FAIL" => "Problem".into(),
+        "SKIP" => "Skipped".into(),
+        "AUTH_FAIL" => "Not accepted".into(),
+        "UNPINNED" => "Not verified yet".into(),
+        "MISMATCH" => "Changed: security stop".into(),
+        "FILTERED" => "Not answering".into(),
+        w => {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| {
+                    f.to_uppercase()
+                        .chain(c.as_str().to_lowercase().chars())
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+    }
+}
+
 pub fn port_word(p: PortState) -> &'static str {
     match p {
         PortState::Open => "OPEN",
@@ -118,14 +115,6 @@ pub fn last_seen_text(ms: Option<u64>) -> String {
         || "never seen".into(),
         |m| format!("last seen {} ago", format_age(m)),
     )
-}
-
-/// Title line: `name` or `name (label)`.
-pub fn title_text(d: &DeviceStatus) -> String {
-    match d.label.as_deref().filter(|l| !l.is_empty()) {
-        Some(l) => format!("{l} ({})", d.name),
-        None => d.name.clone(),
-    }
 }
 
 pub fn auth_word(a: AuthState) -> &'static str {
@@ -158,6 +147,34 @@ pub fn service_word(s: lablink_core::model::ServiceState) -> (&'static str, Leve
     }
 }
 
+/// Words for the background service of this system: a launch agent on macOS,
+/// a systemd user service elsewhere.
+pub fn service_unmanaged() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "LabLink cannot manage its background service (a launch agent, started at login) from here. Start the service in Terminal with: lablinkd &"
+    } else {
+        "This computer has no systemd user session. Start the service in a terminal with: lablinkd &"
+    }
+}
+
+/// Where to read what the service wrote.
+pub fn service_log_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "its log is ~/Library/Logs/LabLink/lablinkd.log"
+    } else {
+        "see: journalctl --user -u lablinkd"
+    }
+}
+
+/// The service in one line.
+pub fn service_summary(s: &lablink_setup::service::ServiceStatus) -> String {
+    if cfg!(target_os = "macos") && !s.systemd {
+        "launch agent: cannot be managed from here".into()
+    } else {
+        s.describe()
+    }
+}
+
 #[cfg(test)]
 pub mod tests_support {
     use super::*;
@@ -185,6 +202,7 @@ pub mod tests_support {
             interface: None,
             network_name: None,
             via: None,
+            tailnet: None,
             monitoring: true,
             reasons: vec![],
             services: vec![],
@@ -208,19 +226,154 @@ pub fn split_details(msg: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Show `msg` in `color`, with any technical details behind a collapsed
-/// "Technical details" section (nothing is hidden: it is one click away).
-pub fn message_with_details(ui: &mut eframe::egui::Ui, color: Color32, msg: &str) {
-    let (head, details) = split_details(msg);
-    ui.colored_label(color, head);
-    if let Some(d) = details {
-        eframe::egui::CollapsingHeader::new("Technical details")
-            .id_salt(("details", head))
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.add(eframe::egui::Label::new(eframe::egui::RichText::new(d).monospace()).wrap());
-            });
+pub fn color_level(c: Color) -> Level {
+    match c {
+        Color::Green => Level::Good,
+        Color::Yellow => Level::Warn,
+        Color::Red => Level::Bad,
+        Color::Gray => Level::Neutral,
     }
+}
+
+/// The one state a person needs to know about a device, in plain words.
+/// `on_demand`: it may be asleep or switched off, so no answer is no fault.
+pub fn presence(d: &DeviceStatus, on_demand: bool) -> (&'static str, Level) {
+    use lablink_core::model::DiscoveryState;
+    if d.identity == IdentityState::Mismatch {
+        return ("Identity changed", Level::Bad);
+    }
+    if !d.monitoring {
+        return ("Not monitored", Level::Neutral);
+    }
+    if !d.in_reach() && d.color == Color::Gray {
+        return match d.tailnet {
+            Some(_) => ("Offline", Level::Neutral),
+            None => ("Away", Level::Neutral),
+        };
+    }
+    if d.color == Color::Green {
+        return ("Ready", Level::Good);
+    }
+    let level = color_level(d.color);
+    let answers = matches!(d.network, NetworkState::Online | NetworkState::Degraded);
+    if !answers {
+        return match d.discovery {
+            _ if on_demand => ("Asleep or off", Level::Neutral),
+            // A computer that left the tailnet was switched off or closed:
+            // nothing at a place you are at has failed.
+            _ if !connected(d) => ("Offline", Level::Neutral),
+            DiscoveryState::NeverSeen => ("Not found yet", Level::Neutral),
+            _ if d.network == NetworkState::Offline => ("Offline", level),
+            _ => ("Checking", Level::Neutral),
+        };
+    }
+    if d.ssh_port != PortState::Disabled {
+        if d.identity == IdentityState::Unverified {
+            return ("Verify identity", Level::Warn);
+        }
+        if d.ssh_auth == AuthState::Failed {
+            return ("Set up login", level);
+        }
+    }
+    match d.color {
+        Color::Gray => ("Checking", Level::Neutral),
+        _ => ("Needs attention", level),
+    }
+}
+
+/// Its name, with the place when `among` has another one of that name.
+pub fn unique_name(d: &DeviceStatus, among: &[DeviceStatus]) -> String {
+    let name = display_name(d);
+    if among.iter().filter(|o| display_name(o) == name).count() > 1 {
+        format!("{name} ({})", d.site_name)
+    } else {
+        name.to_string()
+    }
+}
+
+/// Not known to be disconnected from its tailnet.
+pub fn connected(d: &DeviceStatus) -> bool {
+    d.tailnet.as_ref().is_none_or(|t| t.online)
+}
+
+/// How a machine of a tailnet is reached: "Tailscale (Lab Two)".
+pub fn tailnet_text(d: &DeviceStatus) -> Option<String> {
+    let name = &d.tailnet.as_ref()?.name;
+    Some(if name.eq_ignore_ascii_case("tailscale") {
+        "Tailscale".into()
+    } else {
+        format!("Tailscale ({name})")
+    })
+}
+
+/// What the device is, in words: "NVIDIA Jetson".
+pub fn hardware(d: &DeviceStatus) -> &'static str {
+    use lablink_core::profile::Profile;
+    match d.profile {
+        Some(Profile::GenericLinux) => "Linux computer",
+        Some(Profile::Jetson) => "NVIDIA Jetson",
+        Some(Profile::GpuWorkstation) => "GPU workstation",
+        Some(Profile::Ros2Host) => "ROS 2 computer",
+        Some(Profile::NetworkOnly) => "Network device",
+        None if d.ssh_port == PortState::Disabled => "Network device",
+        None => "Computer",
+    }
+}
+
+pub fn device_icon(d: &DeviceStatus) -> crate::icons::Icon {
+    use crate::icons::Icon;
+    use lablink_core::profile::Profile;
+    match d.profile {
+        Some(Profile::Jetson) => Icon::Chip,
+        Some(Profile::GpuWorkstation) => Icon::Workstation,
+        Some(Profile::Ros2Host) => Icon::Robot,
+        Some(Profile::NetworkOnly) => Icon::Network,
+        None if d.ssh_port == PortState::Disabled => Icon::Network,
+        _ => Icon::Device,
+    }
+}
+
+/// A problem in the words of this app: what it is, and what to do. The exact
+/// text of `lablink status` stays available under Diagnostics.
+pub fn plain_problem(d: &DeviceStatus, e: &lablink_core::explain::Explanation) -> (String, String) {
+    let (head, text) = if e.security_stop {
+        (
+            "Security stop: identity changed",
+            format!(
+                "The computer at {} is not the one you trusted as {}. It may have been reinstalled, or something is impersonating it. LabLink blocks every connection until you have checked.",
+                d.ip.as_deref().unwrap_or("its address"),
+                display_name(d)
+            ),
+        )
+    } else if d.monitoring && matches!(d.network, NetworkState::Online | NetworkState::Degraded) {
+        match (d.identity, d.ssh_auth) {
+            (IdentityState::Unverified, _) if d.ssh_port == PortState::Open => (
+                "Confirm that this is your device",
+                "LabLink reaches it, but you have not confirmed its identity yet. Compare its fingerprint once; it takes a minute.".into(),
+            ),
+            (IdentityState::Verified, AuthState::Failed) => (
+                "Your login is not set up",
+                "The device did not accept your SSH login. Set up a key, or correct the username.".into(),
+            ),
+            _ => return (e.headline.clone(), e.summary.clone()),
+        }
+    } else if d.monitoring && d.network == NetworkState::Offline && e.color == Color::Red {
+        (
+            "The device does not answer",
+            "Check that it is on and connected. LabLink keeps looking, and recognizes it even at a new address.".into(),
+        )
+    } else {
+        return (e.headline.clone(), e.summary.clone());
+    };
+    (head.into(), text)
+}
+
+/// The name people gave it, else its reference name.
+pub fn display_name(d: &DeviceStatus) -> &str {
+    d.label
+        .as_deref()
+        .filter(|l| !l.is_empty())
+        .unwrap_or(&d.name)
 }
 
 #[cfg(test)]
@@ -239,24 +392,62 @@ mod tests {
         assert_eq!(split_details(&format!("x{DETAILS}  ")), ("x", None));
     }
 
+    /// Green is only for a device that is ready; one that may sleep is no
+    /// failure; a changed identity comes before everything else.
     #[test]
-    fn state_colors_are_distinct_and_fixed() {
-        let all = [Color::Green, Color::Yellow, Color::Red, Color::Gray].map(state_color);
-        assert_eq!(all, [GREEN, YELLOW, RED, GRAY]);
-        for (i, a) in all.iter().enumerate() {
-            for b in &all[i + 1..] {
-                assert_ne!(a, b);
-            }
+    fn presence_says_the_one_thing_that_matters() {
+        let mut d = dev();
+        assert_eq!(presence(&d, false), ("Ready", Level::Good));
+        d.color = Color::Red;
+        d.network = NetworkState::Offline;
+        assert_eq!(presence(&d, false), ("Offline", Level::Bad));
+        assert_eq!(presence(&d, true), ("Asleep or off", Level::Neutral));
+        d.monitoring = false;
+        assert_eq!(presence(&d, false).1, Level::Neutral);
+        d.identity = IdentityState::Mismatch;
+        assert_eq!(presence(&d, true), ("Identity changed", Level::Bad));
+        let mut d = dev();
+        d.color = Color::Yellow;
+        d.identity = IdentityState::Unverified;
+        assert_eq!(presence(&d, false), ("Verify identity", Level::Warn));
+        d.identity = IdentityState::Verified;
+        d.ssh_auth = AuthState::Failed;
+        assert_eq!(presence(&d, false).0, "Set up login");
+        for c in [Color::Yellow, Color::Red, Color::Gray] {
+            d.color = c;
+            assert_ne!(presence(&d, false).1, Level::Good);
         }
-        assert_eq!(Color::Yellow.as_str(), "YELLOW");
     }
 
     #[test]
-    fn levels_map_to_state_palette() {
-        assert_eq!(level_color(Level::Good), GREEN);
-        assert_eq!(level_color(Level::Warn), YELLOW);
-        assert_eq!(level_color(Level::Bad), RED);
-        assert_eq!(level_color(Level::Neutral), GRAY);
+    fn a_remote_device_is_ready_or_offline_never_failed() {
+        use lablink_core::model::TailnetRoute;
+        let route = |online| {
+            Some(TailnetRoute {
+                name: "Lab".into(),
+                online,
+            })
+        };
+        let mut d = dev();
+        d.site_state = lablink_core::site::SiteState::Away;
+        d.tailnet = route(true);
+        assert_eq!(presence(&d, false), ("Ready", Level::Good));
+        assert_eq!(tailnet_text(&d).unwrap(), "Tailscale (Lab)");
+        d.tailnet = route(false);
+        d.color = Color::Gray;
+        assert_eq!(presence(&d, false), ("Offline", Level::Neutral));
+        // Without a tailnet it is only away.
+        d.tailnet = None;
+        assert_eq!(presence(&d, false).0, "Away");
+        // A machine of the tailnet itself, which the daemon found gone.
+        d.site_state = lablink_core::site::SiteState::Active;
+        d.tailnet = route(false);
+        d.color = Color::Red;
+        d.network = NetworkState::Offline;
+        assert_eq!(presence(&d, false), ("Offline", Level::Neutral));
+        // A changed identity is always said.
+        d.identity = IdentityState::Mismatch;
+        assert_eq!(presence(&d, false).1, Level::Bad);
     }
 
     #[test]
@@ -299,10 +490,24 @@ mod tests {
         assert_eq!(last_seen_text(Some(240_000)), "last seen 4m ago");
         assert_eq!(last_seen_text(None), "never seen");
         let mut d = dev();
-        assert_eq!(title_text(&d), "jetson-a");
+        assert_eq!(display_name(&d), "jetson-a");
         d.label = Some("bench".into());
-        assert_eq!(title_text(&d), "bench (jetson-a)");
+        assert_eq!(display_name(&d), "bench");
         d.label = Some(String::new());
-        assert_eq!(title_text(&d), "jetson-a");
+        assert_eq!(display_name(&d), "jetson-a");
+        assert_eq!(plain("NOT FOUND"), "Not found");
+        assert_eq!(plain("-"), "Not used");
+    }
+
+    #[test]
+    fn a_changed_identity_is_always_said_as_a_security_stop() {
+        let mut d = dev();
+        d.color = Color::Red;
+        d.identity = IdentityState::Mismatch;
+        for auth in [AuthState::Failed, AuthState::Ok, AuthState::Unknown] {
+            d.ssh_auth = auth;
+            let e = lablink_core::explain::explain(&d).unwrap();
+            assert!(plain_problem(&d, &e).0.starts_with("Security stop"));
+        }
     }
 }

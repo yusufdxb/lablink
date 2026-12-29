@@ -20,6 +20,8 @@ pub struct InitOptions {
     /// Install, enable and start the systemd user service.
     pub service: bool,
     pub completions: bool,
+    /// Follow the machines of this computer's Tailscale network.
+    pub tailscale: bool,
     /// Replace an existing config (a backup is kept).
     pub force: bool,
 }
@@ -81,6 +83,16 @@ pub fn merge_site(cfg: &mut Config, site_id: &str, site_name: &str, networks: &[
     }
 }
 
+/// The command in the Tailscale app for macOS.
+pub const TAILSCALE_APP: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+
+/// Tailscale is installed on this computer. On macOS its command is inside its
+/// app; the daemon checks who signed that before it uses it.
+pub fn has_tailscale() -> bool {
+    (cfg!(target_os = "macos") && Path::new(TAILSCALE_APP).is_file())
+        || lablink_core::program::find("tailscale").is_ok()
+}
+
 /// True when no config file exists yet (first run).
 pub fn needs_setup(config_path: &Path) -> bool {
     !config_path.exists()
@@ -138,6 +150,9 @@ pub fn run(opts: &InitOptions) -> Vec<Step> {
     } else {
         match configfile::update(&opts.config_path, |cfg| {
             merge_site(cfg, &opts.site.0, &opts.site.1, &opts.networks);
+            if opts.tailscale {
+                cfg.use_tailscale();
+            }
             Ok(())
         }) {
             Ok(backup) => {
@@ -273,6 +288,7 @@ mod tests {
             networks: vec![NetworkConfig::new("lab", "192.168.77.0/24", true)],
             service: false,
             completions: false,
+            tailscale: false,
             force: false,
         }
     }

@@ -73,6 +73,8 @@ pub struct World {
     pub gateways: Vec<IpAddr>,
     /// Wi-Fi SSID this host is associated with.
     pub ssid: Option<String>,
+    /// What each tailnet's `tailscaled` reports (missing = not running).
+    pub tailnets: HashMap<String, lablink_core::tailnet::Snapshot>,
     /// Up/down decided by the last TCP probe of a scripted host, reused by ICMP
     /// in the same round.
     last_round: HashMap<IpAddr, bool>,
@@ -321,6 +323,14 @@ impl Prober for FakeNet {
                 },
             }
         })
+    }
+
+    fn tailnet_status(
+        &self,
+        id: &str,
+    ) -> BoxFut<'_, Result<lablink_core::tailnet::Snapshot, String>> {
+        let r = self.with(|w| w.tailnets.get(id).cloned());
+        Box::pin(async move { r.ok_or_else(|| "tailscaled is not running".to_string()) })
     }
 
     fn net_snapshot(&self) -> BoxFut<'_, Option<Snapshot>> {

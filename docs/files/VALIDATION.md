@@ -45,16 +45,17 @@ Repository cleanroom and upgrade scripts exercise container/package deployment s
 | Remote source race remains | `documented_sftp_open_swap_restore_limit_is_reproduced` | Successful unintended-source transfer is reproduced. Passing means the limitation remains observable. |
 | Persistent remote stage edits | `same_metadata_remote_staging_substitution_is_refused` | Pathname hash detects persistent substitutions before final publication checks. |
 | Remote publication race remains | `documented_sftp_last_path_swap_limit_is_reproduced` | Successful unintended-byte publication is reproduced. Passing is not mitigation. |
-| Remote staging retention | `remote_staging_collision_and_substitution_never_authorize_cleanup`, `server_write_and_fsync_refusals_never_publish_and_retain_staging` | No unsafe deletion of stage candidates/substitutes; failed stages retained. |
+| Remote staging removal | `finished_uploads_leave_only_the_files_themselves`, `an_upload_cut_off_is_cleaned_up_later`, `a_record_never_deletes_what_somebody_else_put_there` | Nothing hidden after an upload; interrupted ones are removed later by their record; changed files and those of older versions are kept. |
+| Remote staging that is not ours | `remote_staging_collision_and_substitution_never_authorize_cleanup`, `server_write_and_fsync_refusals_never_publish_and_clean_up` | No deletion of candidates that others own or of substitutes. |
 | Unsupported extensions/rename | `missing_publication_extensions_are_refused_before_writing`, `unsafe_server_rename_is_reproduced_and_files_refuses_it` | Upload/rename refuse instead of unsafe fallback; direct unsafe-server behavior is distinct from Files behavior. |
 
 ## Interruptions, faults and identity evidence
 
 | Case | Named tests | Proof boundary |
 |---|---|---|
-| Cancel before/after publication | `cancellation_at_commit_boundaries_reports_confirmed_publication`, `download_cancellation_at_publication_boundaries_preserves_confirmed_status`, `cancellation_and_retry_preserve_destination_and_cleanup_staging` | Cancellation states and retained confirmed files; safe retry with explicit conflict handling; remote partial stage retention. |
+| Cancel before/after publication | `cancellation_at_commit_boundaries_reports_confirmed_publication`, `download_cancellation_at_publication_boundaries_preserves_confirmed_status`, `cancellation_and_retry_preserve_destination_and_cleanup_staging` | Cancellation states and retained confirmed files; safe retry with explicit conflict handling; no partial file stays. |
 | Transport interruption | `transport_loss_mid_copy_never_publishes_partial_file`, `disconnection_during_operation_is_an_error` | Before-publication loss produces error without partial destination. No power-loss durability claim. |
-| Actual protocol denial | `server_write_and_fsync_refusals_never_publish_and_retain_staging` | Real server write/fsync permission statuses block publication. |
+| Actual protocol denial | `server_write_and_fsync_refusals_never_publish_and_clean_up` | Real server write/fsync permission statuses block publication. |
 | Local storage faults | `actual_local_write_failure_in_isolated_child_never_publishes`, `kernel_injected_local_enospc_never_publishes`, `kernel_injected_local_fsync_eio_never_publishes` | Actual selected kernel errors prevent publication. |
 | Synthetic boundary faults | `scheduled_io_faults_never_publish_partial_files` | Transfer error handling at scheduled checkpoints; distinguish from actual syscall/protocol fault tests. |
 | Host-key pin | `unavailable_subsystem_and_pinned_key_mismatch_fail_closed` | SFTP unavailable or incorrect pinned identity refuses connection. |
@@ -74,11 +75,11 @@ Daemon registry tests separately cover site-aware Files resolution, duplicate ke
 | Stage lifecycle and cancellation | `staging_lifecycle_distinguishes_cancellation_and_publication_acknowledgement` | Created/Published stages remain diagnosable; before/after publication states preserve confirmed file integrity. |
 | Publication refusal | `publication_refusal_has_uncertain_stage_diagnostic_and_preserves_competitor` | Uncertain stage diagnostic; concurrent destination bytes preserved. |
 | Hardlink reply lost | `lost_publication_reply_reports_uncertainty_with_complete_destination` | Actual server publication succeeds; suppressed reply causes Uncertain reporting, zero acknowledged completions and retained complete destination. |
-| Remote REMOVE denial | `remote_remove_denied_retains_successful_alias_without_cleanup_requests` | Test-only REMOVE probe is denied; LabLink cleanup remains a no-op and preserves both hardlinks. |
+| Remote REMOVE denial | `a_server_that_forbids_deleting_keeps_the_upload_and_says_what_stays` | The upload counts as complete; the name that stays is reported and its record kept. |
 | Missing destination | `missing_destination_directories_fail_before_staging_or_publication` | Local/remote missing directories fail without staging or publication. |
 | Local cleanup failure | `interrupted_download_reports_failed_local_cleanup_without_deleting_foreign_entry` | Actual nonempty-directory removal failure is reported; foreign evidence survives cancellation. |
 
 Failed remote cleanup is represented as deliberate retention, since safe remote deletion is not implemented. Crash recovery, same-UID last-instruction local races and power-loss namespace persistence require distinct evidence.
 
-These tests do not drive the desktop app itself. `scripts/capture-readme-gui.py`
+These tests do not drive the desktop app itself. `scripts/gui-tour.py`
 starts a real transfer in the rendered app, with fixture data.

@@ -7,9 +7,26 @@
 //! a unit written to `~/.config/systemd/user/` pointing at their `lablinkd`.
 
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "macos"))]
 use std::process::Stdio;
 
 pub const UNIT_NAME: &str = "lablinkd.service";
+
+// On macOS a launchd agent stands behind the same functions.
+#[cfg(target_os = "macos")]
+pub use crate::launchd::{
+    control, definition_text, explain_down, install, last_log_lines, status, systemd_available,
+    uninstall, unit_state,
+};
+/// What `install-service --print` shows.
+#[cfg(not(target_os = "macos"))]
+pub use unit_text as definition_text;
+
+/// The service manager and the service, as messages name them.
+#[cfg(not(target_os = "macos"))]
+const MANAGER: &str = "systemd";
+#[cfg(target_os = "macos")]
+const MANAGER: &str = "launchd";
 /// Where distribution packages put user units.
 pub const PACKAGED_UNIT_DIRS: [&str; 2] = ["/usr/lib/systemd/user", "/lib/systemd/user"];
 
@@ -35,10 +52,22 @@ pub fn packaged_unit_path() -> Option<PathBuf> {
 /// `lablinkd` next to the running executable, else on `$PATH`.
 pub fn find_daemon() -> Result<PathBuf, String> {
     if let Ok(exe) = std::env::current_exe() {
+        // The CLI on PATH is a link into LabLink.app, and macOS reports the
+        // link: the daemon is beside the program it leads to.
+        #[cfg(target_os = "macos")]
+        let exe = exe.canonicalize().unwrap_or(exe);
         if let Some(dir) = exe.parent() {
             let p = dir.join("lablinkd");
             if lablink_core::program::trusted_executable(&p).is_ok() {
                 return Ok(p.canonicalize().unwrap_or(p));
+            }
+            // Say why the app's own daemon is refused, rather than looking
+            // for another one on PATH.
+            #[cfg(target_os = "macos")]
+            if p.exists() {
+                if let Err(e) = lablink_core::program::trusted_executable(&p) {
+                    return Err(format!("{} cannot be used: {e}", p.display()));
+                }
             }
         }
     }
@@ -97,9 +126,11 @@ RestartSec=5s
 KillSignal=SIGTERM
 TimeoutStopSec=15s
 Environment=LABLINK_LOG=info
-# Guard rails: the daemon needs a handful of threads and no privileges.
+# Guard rails: no privileges; room for ssh and tailscale helpers, and for a
+# check of a ROS connection (only if you made one): ssh, a ROS test node and
+# possibly a container client for a few seconds.
 NoNewPrivileges=yes
-TasksMax=64
+TasksMax=256
 
 [Install]
 WantedBy=default.target
@@ -108,6 +139,7 @@ WantedBy=default.target
     ))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn systemctl_output(args: &[&str]) -> Result<std::process::Output, String> {
     lablink_core::program::command("systemctl")
         .map_err(|e| format!("cannot run systemctl: {e}"))?
@@ -118,6 +150,7 @@ fn systemctl_output(args: &[&str]) -> Result<std::process::Output, String> {
         .map_err(|e| format!("cannot run systemctl: {e}"))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn systemctl(args: &[&str]) -> Result<(), String> {
     let out = systemctl_output(args)?;
     if out.status.success() {
@@ -170,6 +203,7 @@ pub fn same_config_dir(manager_env: &str, xdg: Option<&str>, home: Option<&str>)
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Whether a systemd user manager answers (false in plain containers and in
 /// some SSH sessions without a login session) and manages the units and
 /// config of *this* environment. A process with another `HOME` or
@@ -216,6 +250,9 @@ impl ServiceStatus {
     /// One line for humans.
     pub fn describe(&self) -> String {
         if !self.systemd {
+            #[cfg(target_os = "macos")]
+            return "launchd agent not available in this environment".into();
+            #[cfg(not(target_os = "macos"))]
             return "systemd user session not available".into();
         }
         match &self.unit {
@@ -234,6 +271,7 @@ impl ServiceStatus {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn first_word(o: Result<std::process::Output, String>) -> String {
     o.ok()
         .map(|o| {
@@ -246,6 +284,7 @@ fn first_word(o: Result<std::process::Output, String>) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn status() -> ServiceStatus {
     let user = user_unit_path().ok().filter(|p| p.is_file());
     let packaged = packaged_unit_path();
@@ -273,8 +312,10 @@ pub fn status() -> ServiceStatus {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 const NO_SYSTEMD: &str = "the systemd user manager is not available in this session (containers and some SSH sessions have none), or it manages a different home/config directory than this shell. Start the daemon yourself with `lablinkd &`, or log in to a desktop session and run this again";
 
+#[cfg(not(target_os = "macos"))]
 /// Install (or reuse the packaged unit) and optionally enable + start it.
 /// Returns human-readable progress lines.
 pub fn install(enable: bool) -> Result<Vec<String>, String> {
@@ -312,6 +353,7 @@ pub fn install(enable: bool) -> Result<Vec<String>, String> {
     Ok(log)
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Stop and disable the service, and remove the user unit (a packaged unit
 /// belongs to the package and stays).
 pub fn uninstall() -> Result<Vec<String>, String> {
@@ -335,6 +377,7 @@ pub fn uninstall() -> Result<Vec<String>, String> {
     Ok(log)
 }
 
+#[cfg(not(target_os = "macos"))]
 /// `start`, `stop`, `restart`, `enable`, `disable` (autostart at login).
 pub fn control(action: &str) -> Result<(), String> {
     if !systemd_available() {
@@ -394,6 +437,7 @@ pub fn parse_unit_state(show: &str) -> UnitState {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 /// The unit's state, if a user manager for this environment answers.
 pub fn unit_state() -> Option<UnitState> {
     let o = systemctl_output(&[
@@ -416,6 +460,7 @@ pub fn unit_state() -> Option<UnitState> {
         .then(|| parse_unit_state(&String::from_utf8_lossy(&o.stdout)))
 }
 
+#[cfg(not(target_os = "macos"))]
 /// The daemon's last `n` log lines from the user journal (empty when the
 /// journal is not readable here). Only what lablinkd itself wrote:
 /// systemd's lines about the unit ("Failed with result 'exit-code'") say
@@ -473,7 +518,7 @@ impl ExitWatch {
         // restart resets the counter. A new PID is the reliable sign.
         if now.sub == "auto-restart" {
             return Some(format!(
-                "lablinkd exited{status}; systemd keeps restarting it"
+                "lablinkd exited{status}; {MANAGER} keeps restarting it"
             ));
         }
         if now.active == "inactive" {
@@ -484,7 +529,7 @@ impl ExitWatch {
                 None => self.pid = Some(now.main_pid),
                 Some(p) if p != now.main_pid => {
                     return Some(format!(
-                        "lablinkd exited{status}; systemd restarted it (pid {p} -> {})",
+                        "lablinkd exited{status}; {MANAGER} restarted it (pid {p} -> {})",
                         now.main_pid
                     ))
                 }
@@ -574,6 +619,7 @@ pub fn wait_ready(
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 /// What the user manager and the journal say about a daemon that did not
 /// answer on `socket`: its state, its last message, a socket path that
 /// differs between this session and the service, and the next step.
@@ -625,6 +671,7 @@ pub const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10
 /// message as soon as systemd sees it go.
 pub fn run_verified(action: &str, socket: &Path) -> Result<String, String> {
     let before = unit_state();
+    #[cfg(not(target_os = "macos"))]
     if matches!(action, "install" | "start" | "restart")
         && before.as_ref().is_some_and(|b| b.active == "failed")
     {
@@ -647,7 +694,11 @@ pub fn run_verified(action: &str, socket: &Path) -> Result<String, String> {
         "install" => install(true).map_err(why)?.join("; "),
         "start" | "restart" => {
             control(action).map_err(why)?;
-            format!("{action}ed {UNIT_NAME}")
+            #[cfg(target_os = "macos")]
+            let name = crate::launchd::current()?.label;
+            #[cfg(not(target_os = "macos"))]
+            let name = UNIT_NAME;
+            format!("{action}ed {name}")
         }
         other => {
             control(other)?;

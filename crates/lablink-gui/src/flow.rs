@@ -250,24 +250,29 @@ pub struct DoctorDevice {
     pub rows: Vec<DoctorRow>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DoctorView {
-    pub header: &'static str,
-    pub level: Level,
-    pub devices: Vec<DoctorDevice>,
-}
-
-pub fn doctor_view(r: &Report) -> DoctorView {
-    let (header, level) = match r.verdict {
-        Verdict::Ready => ("LAB READY", Level::Good),
-        Verdict::Standby => ("LAB STANDBY", Level::Neutral),
-        Verdict::Degraded => ("LAB DEGRADED", Level::Warn),
-        Verdict::NotReady => ("LAB NOT READY", Level::Bad),
-    };
-    DoctorView {
-        header,
-        level,
-        devices: r.devices.iter().map(doctor_device).collect(),
+/// The verdict over all devices, as a sentence.
+pub fn verdict(r: &Report) -> (&'static str, Level) {
+    let t = lablink_doctor::Tally::of(
+        r.devices
+            .iter()
+            .filter(|d| d.counts())
+            .flat_map(|d| &d.checks),
+    );
+    match r.verdict {
+        Verdict::Ready if t.not_checked > 0 => {
+            ("No check failed, but some could not run.", Level::Neutral)
+        }
+        Verdict::Ready if t.skipped > 0 => (
+            "No check failed. Some were skipped because there is nothing to check.",
+            Level::Good,
+        ),
+        Verdict::Ready => ("Every device passed its checks.", Level::Good),
+        Verdict::Standby => (
+            "Devices that may sleep are asleep or off. No other check failed.",
+            Level::Neutral,
+        ),
+        Verdict::Degraded => ("Some checks have warnings.", Level::Warn),
+        Verdict::NotReady => ("Some checks found problems.", Level::Bad),
     }
 }
 
@@ -288,7 +293,11 @@ pub fn doctor_device(d: &lablink_doctor::DeviceReport) -> DoctorDevice {
             .iter()
             .map(|c| DoctorRow {
                 label: c.label.clone(),
-                word: c.status.word(),
+                word: if c.not_checked {
+                    "NOT CHECKED"
+                } else {
+                    c.status.word()
+                },
                 level: check_level(c.status),
                 detail: c.detail.clone(),
             })
@@ -490,6 +499,7 @@ mod tests {
             label: label.into(),
             status,
             detail: detail.into(),
+            not_checked: false,
         };
         let r = Report::new(vec![
             DeviceReport {
@@ -527,15 +537,11 @@ mod tests {
                 duration_ms: 640,
             },
         ]);
-        let v = doctor_view(&r);
-        assert_eq!((v.header, v.level), ("LAB NOT READY", Level::Bad));
-        assert_eq!(v.devices[0].name, "gpu-ws");
-        assert_eq!(v.devices[0].address, "no address");
-        let rows: Vec<(&str, Level)> = v.devices[0]
-            .rows
-            .iter()
-            .map(|r| (r.word, r.level))
-            .collect();
+        assert_eq!(verdict(&r).1, Level::Bad);
+        let v: Vec<DoctorDevice> = r.devices.iter().map(doctor_device).collect();
+        assert_eq!(v[0].name, "gpu-ws");
+        assert_eq!(v[0].address, "no address");
+        let rows: Vec<(&str, Level)> = v[0].rows.iter().map(|r| (r.word, r.level)).collect();
         assert_eq!(
             rows,
             [
@@ -544,11 +550,11 @@ mod tests {
                 ("FAIL", Level::Bad)
             ]
         );
-        assert_eq!(v.devices[1].address, "192.168.50.161 via jetson-a");
+        assert_eq!(v[1].address, "192.168.50.161 via jetson-a");
         assert_eq!(
-            (v.devices[1].rows[0].word, v.devices[1].rows[0].level),
+            (v[1].rows[0].word, v[1].rows[0].level),
             ("SKIP", Level::Neutral)
         );
-        assert_eq!(v.devices[0].duration_ms, 640);
+        assert_eq!(v[0].duration_ms, 640);
     }
 }

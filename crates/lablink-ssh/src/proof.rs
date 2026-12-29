@@ -523,7 +523,6 @@ mod tests {
     /// packets is not evidence that any host key was judged.
     #[test]
     fn stderr_verdict_requires_a_host_key_exchange_and_never_proves_possession() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let kh = dir.path().join("known_hosts");
         std::fs::write(&kh, "lablink.t.dev ssh-ed25519 AAAA\n").unwrap();
@@ -547,11 +546,9 @@ mod tests {
                     .map(|b| format!("\\{b:03o}"))
                     .collect::<String>();
                 let binary = dir.path().join("fake-ssh");
-                std::fs::write(
-                    &binary,
-                    format!("#!/bin/sh\nprintf '%b' '{octal}'\nprintf '%s\\n' '{stderr}' >&2\nexit 255\n"),
-                ).unwrap();
-                std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let _ = std::fs::remove_file(&binary); // of the case before
+
+                lablink_core::program::write_executable(&binary, format!("#!/bin/sh\nprintf '%b' '{octal}'\nprintf '%s\\n' '{stderr}' >&2\nexit 255\n"), 0o755).unwrap();
                 let t = Target {
                     binary: binary.display().to_string(),
                     ip: "127.0.0.1".into(),

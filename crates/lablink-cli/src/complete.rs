@@ -300,6 +300,13 @@ fn fetch_devices(socket: &Path) -> Vec<Dev> {
         Ok(r) => r
             .devices
             .into_iter()
+            .chain(r.tailnets.into_iter().flat_map(|t| {
+                // Configured devices are in `devices` already.
+                t.peers
+                    .into_iter()
+                    .filter_map(|p| p.status)
+                    .filter(move |s| s.site == t.id)
+            }))
             .filter(|d| d.ip.is_some())
             .map(|d| Dev {
                 ssh: d.ssh_port != PortState::Disabled,
@@ -396,10 +403,11 @@ mod tests {
     fn prefixes() {
         assert_eq!(run("lablink d"), ["doctor", "devices", "discover"]);
         assert_eq!(run("lablink ex"), ["exec", "export"]);
-        assert_eq!(
-            run("lablink in"),
-            ["init", "inspect", "install-completions", "install-service"]
-        );
+        let mut commands = vec!["init", "inspect", "install-completions", "install-service"];
+        if cfg!(target_os = "macos") {
+            commands.insert(2, "install-cli");
+        }
+        assert_eq!(run("lablink in"), commands);
         assert_eq!(run("lablink copy-id "), ["gpu-ws", "jetson-a"]);
         assert_eq!(run("lablink insp"), ["inspect"]);
         assert!(run("lablink zzz").is_empty());

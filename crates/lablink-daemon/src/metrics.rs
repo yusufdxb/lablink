@@ -48,8 +48,8 @@ pub fn add(c: &AtomicU64, n: u64) {
     c.fetch_add(n, Ordering::Relaxed);
 }
 
-/// Process statistics from /proc/self. Every field is `None` ("unavailable")
-/// on systems without it, such as macOS.
+/// Process statistics, from /proc/self on Linux and `proc_pidinfo` and
+/// `getrusage` on macOS. A field is `None` where it is not available.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ProcStats {
     pub rss_kib: Option<u64>,
@@ -86,6 +86,37 @@ pub fn heap_stats() -> Option<(u64, u64, u64)> {
     None
 }
 
+#[cfg(target_os = "macos")]
+pub fn proc_stats() -> ProcStats {
+    let mut s = ProcStats::default();
+    // SAFETY: both are plain data, for which all-zero is a valid value.
+    let (mut task, mut usage): (libc::proc_taskinfo, libc::rusage) = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+    // SAFETY: `task` is valid for `size` bytes and only this process is asked.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&mut task as *mut libc::proc_taskinfo).cast(),
+            size,
+        )
+    };
+    if n == size {
+        s.rss_kib = Some(task.pti_resident_size / 1024);
+        s.threads = u64::try_from(task.pti_threadnum).ok();
+    }
+    s.open_fds = std::fs::read_dir("/dev/fd").ok().map(|d| d.count() as u64);
+    // SAFETY: `usage` is a valid out pointer.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
+        let ms = |t: libc::timeval| (t.tv_sec as u64) * 1000 + (t.tv_usec as u64) / 1000;
+        s.cpu_user_ms = Some(ms(usage.ru_utime));
+        s.cpu_system_ms = Some(ms(usage.ru_stime));
+    }
+    s
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn proc_stats() -> ProcStats {
     let mut s = ProcStats::default();
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
@@ -128,7 +159,7 @@ mod tests {
     #[test]
     fn proc_stats_readable() {
         let s = super::proc_stats();
-        if !cfg!(target_os = "linux") {
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
             // Issue #71: no /proc. Unavailable, never a made-up zero.
             assert_eq!(s, super::ProcStats::default());
             assert!(super::heap_stats().is_none());

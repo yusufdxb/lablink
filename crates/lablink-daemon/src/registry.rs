@@ -10,6 +10,7 @@ use crate::probe::AuthOutcome;
 use crate::store::Batch;
 use lablink_core::config::{
     device_id, normalize_hostname, normalize_mac, split_ref, Config, DeviceConfig, SshConfig,
+    TailnetConfig,
 };
 use lablink_core::health::{NetTracker, PortTracker, Thresholds};
 use lablink_core::identity::{classify, HostKey, KnownIdentity, MatchOutcome, Observation, Signal};
@@ -216,6 +217,11 @@ pub struct Device {
     /// the daemon started). Only proofs after the current default gateways
     /// appeared count as evidence of where the user is.
     pub proven_ms: u64,
+    /// `remote.tailscale`: this device's address inside its tailnet (scoped,
+    /// see `lablink_core::tailnet`), present only while its `tailscaled`
+    /// confirms the configured tailnet, address and node; else why not.
+    /// `None` without `remote`.
+    pub remote: Option<Result<IpAddr, String>>,
     /// Distinct for every device the registry starts tracking: a monitor
     /// stops when its device is forgotten, even if one is adopted again
     /// under the same name.
@@ -234,6 +240,9 @@ pub struct Device {
 /// How long an address a device lost to another host is left out of its
 /// check plan (see `Device::released`).
 const RELEASED_RECHECK_MS: u64 = 10 * 60 * 1000;
+
+/// Local addresses tried before a device's tailnet address in one check.
+const MAX_LOCAL_CANDIDATES: usize = 4;
 
 static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -254,8 +263,13 @@ impl Device {
                 last_run_ms: 0,
             })
             .collect();
+        let remote = cfg
+            .remote
+            .is_some()
+            .then(|| Err("Tailscale has not been asked yet".to_string()));
         Self {
             id: device_id(site, &cfg.name),
+            remote,
             site: site.to_string(),
             services,
             cfg,
@@ -292,6 +306,44 @@ impl Device {
 
     pub fn name(&self) -> &str {
         &self.cfg.name
+    }
+
+    /// The device's confirmed address in its tailnet.
+    pub fn remote_ip(&self) -> Option<IpAddr> {
+        self.remote.as_ref()?.as_ref().ok().copied()
+    }
+
+    /// Whether `ip` may be tried for this device. One with `remote` is
+    /// reached over Tailscale only at its confirmed address, never by dialling
+    /// a Tailscale address found elsewhere.
+    fn may_use(&self, ip: IpAddr) -> bool {
+        self.remote.is_none() || self.remote_ip() == Some(ip) || !tailscale_address(ip)
+    }
+
+    /// Its current address is the one in its tailnet.
+    fn on_tailnet(&self) -> bool {
+        self.remote.is_some() && self.rec.current_ip.is_some_and(tailscale_address)
+    }
+
+    /// What is written to the cache. The tailnet address of a configured
+    /// device is asked for again at every start, and its internal form means
+    /// nothing to an older LabLink reading the same cache.
+    fn persistent_record(&self) -> std::borrow::Cow<'_, DeviceRecord> {
+        use std::borrow::Cow;
+        if self.remote.is_none() {
+            return Cow::Borrowed(&self.rec);
+        }
+        let mut rec = self.rec.clone();
+        rec.current_ip = rec.current_ip.filter(|ip| !tailscale_address(*ip));
+        rec.addresses.retain(|a| !tailscale_address(a.ip));
+        Cow::Owned(rec)
+    }
+
+    /// Give up the current address without blaming anyone.
+    fn unlocate(&mut self) {
+        self.rec.current_ip = None;
+        self.net.reset();
+        self.reset_runtime_for_new_ip();
     }
 
     pub fn monitoring(&self) -> bool {
@@ -426,7 +478,12 @@ impl Device {
                 .chain(self.rec.learned_hostnames.iter().cloned())
                 .chain(self.rec.mdns_names.iter().cloned())
                 .collect(),
-            static_ips: self.cfg.expected_ip_addrs(),
+            static_ips: self
+                .cfg
+                .expected_ip_addrs()
+                .into_iter()
+                .chain(self.remote_ip())
+                .collect(),
             current_ip: self.rec.current_ip,
             previous_ips: self
                 .rec
@@ -459,6 +516,24 @@ impl Device {
                 self.net.state,
                 NetworkState::Online | NetworkState::Degraded
             )
+    }
+
+    /// Nothing checks it from now on: what was seen is not current any more.
+    fn park(&mut self) {
+        self.net.reset();
+        self.port.reset();
+        self.auth = AuthState::Unknown;
+        self.latency_ms = None;
+        if self.identity != IdentityState::Mismatch {
+            self.identity = IdentityState::Unknown;
+        }
+        self.identity_ip = None;
+        self.auth_ip = None;
+        self.port_opened = false;
+        self.auth_recheck = true;
+        for s in &mut self.services {
+            s.state = ServiceState::Unknown;
+        }
     }
 
     fn reset_runtime_for_new_ip(&mut self) {
@@ -556,7 +631,32 @@ pub struct Registry {
     /// LabLink's private directory for ssh master connections; `None`
     /// means no reuse (`ControlPath=none`).
     pub control_dir: Option<PathBuf>,
+    /// `Config::followed_tailnets`.
+    followed: Vec<TailnetConfig>,
+    /// Last known state of each followed tailnet, by id.
+    tailnets: BTreeMap<String, TailnetView>,
+    /// Devices of AWAY sites a tailnet reaches now.
+    remote: BTreeSet<String>,
 }
+
+/// What LabLink knows about one tailnet.
+#[derive(Debug, Clone, Default)]
+struct TailnetView {
+    state: TailnetState,
+    error: Option<String>,
+    /// The last usable answer: kept while the tailnet is down.
+    last: Option<lablink_core::tailnet::Snapshot>,
+    /// When each machine stopped being listed (a device is removed only
+    /// after it was missing for `TAILNET_GONE_MS`).
+    missing: BTreeMap<String, u64>,
+}
+
+/// How long a machine must be missing from a connected tailnet before its
+/// automatically created device is removed.
+const TAILNET_GONE_MS: u64 = 120_000;
+/// Reachable tailnet devices are checked this often (each check starts a
+/// `tailscale` process).
+const TAILNET_CHECK_INTERVAL_S: u64 = 20;
 
 fn ms(d: Duration) -> u64 {
     d.as_millis().min(u128::from(u64::MAX)) as u64
@@ -596,6 +696,7 @@ impl Registry {
             recover_after: cfg.daemon.recover_after,
         };
         let allowlist = cfg.allowlist();
+        let followed = cfg.followed_tailnets();
         let devices = cfg
             .devices()
             .map(|(s, d)| {
@@ -604,6 +705,7 @@ impl Registry {
             })
             .collect();
         Self {
+            followed,
             cfg,
             th,
             allowlist,
@@ -619,6 +721,8 @@ impl Registry {
             known_hosts_dirty: true,
             snapshot: None,
             control_dir: None,
+            tailnets: BTreeMap::new(),
+            remote: BTreeSet::new(),
             neighbors: HashMap::new(),
             noted_ambiguity: BTreeSet::new(),
             removed_devices: BTreeSet::new(),
@@ -678,7 +782,7 @@ impl Registry {
                 [one] => Some((one.clone(), true)),
                 [] if rec.adopted && lablink_core::config::valid_name(&name) => {
                     match site.clone().or_else(|| self.legacy_site()) {
-                        Some(s) if self.cfg.site(&s).is_some() => {
+                        Some(s) if self.cfg.site(&s).is_some() || self.is_tailnet(&s) => {
                             let s = self.cfg.site(&s).map(|x| x.id.clone()).unwrap_or(s);
                             let id = device_id(&s, &name);
                             if self.devices.contains_key(&id) {
@@ -719,6 +823,9 @@ impl Registry {
                 rec.adopted = adopted;
                 d.persisted_last_seen_ms = rec.last_seen_ms.unwrap_or(0);
                 d.rec = rec;
+                if d.on_tailnet() {
+                    d.rec.current_ip = None;
+                }
             } else {
                 let (site, name) = split_ref(&id);
                 let site = site.unwrap_or_default().to_string();
@@ -821,7 +928,13 @@ impl Registry {
         self.cfg
             .site(site)
             .map(|s| s.name.clone())
+            .or_else(|| self.cfg.tailnet(site).map(|t| t.name.clone()))
             .unwrap_or_else(|| site.to_string())
+    }
+
+    /// `site` is a tailnet, whose devices come and go with its machines.
+    fn is_tailnet(&self, site: &str) -> bool {
+        self.cfg.tailnet(site).is_some()
     }
 
     /// The device id for `reference`: `site/name`, or a bare name or alias
@@ -835,7 +948,7 @@ impl Registry {
                 .find(|d| d.site.eq_ignore_ascii_case(site) && d.cfg.answers_to(name))
                 .map(|d| d.id.clone())
                 .ok_or_else(|| {
-                    let known = self.cfg.site(site).is_some();
+                    let known = self.cfg.site(site).is_some() || self.is_tailnet(site);
                     ApiError::new(
                         ErrorCode::DeviceNotFound,
                         if known {
@@ -846,11 +959,16 @@ impl Registry {
                     )
                 });
         }
-        let hits: Vec<&Device> = self
+        let mut hits: Vec<&Device> = self
             .devices
             .values()
             .filter(|d| d.cfg.answers_to(reference))
             .collect();
+        // A machine joining a tailnet never changes what an existing name
+        // means: it is then only reachable as `tailnet/name`.
+        if hits.iter().any(|d| !self.is_tailnet(&d.site)) {
+            hits.retain(|d| !self.is_tailnet(&d.site));
+        }
         match hits.as_slice() {
             [] => {
                 let known: Vec<String> = self
@@ -907,6 +1025,7 @@ impl Registry {
                     .devices
                     .values()
                     .filter(|o| o.cfg.name.eq_ignore_ascii_case(&d.cfg.name))
+                    .filter(|o| self.is_tailnet(&d.site) || !self.is_tailnet(&o.site))
                     .count()
                     == 1 =>
             {
@@ -929,11 +1048,12 @@ impl Registry {
         self.devices.keys().cloned().collect()
     }
 
-    /// Devices that are monitored and whose site is not AWAY.
+    /// Devices that are monitored and can be used from here: their site is not
+    /// AWAY, or a tailnet reaches them.
     pub fn monitored_names(&self) -> Vec<String> {
         self.devices
             .values()
-            .filter(|d| d.monitoring() && self.site_engaged(&d.site))
+            .filter(|d| d.monitoring() && self.device_engaged(d))
             .map(|d| d.id.clone())
             .collect()
     }
@@ -945,6 +1065,14 @@ impl Registry {
     }
 
     pub fn site_state(&self, site: &str) -> SiteState {
+        if let Some(v) = self.tailnets.get(site) {
+            // While the tailnet itself is down, its unreachable machines are
+            // not failures of those machines.
+            return match v.state {
+                TailnetState::Connected => SiteState::Active,
+                _ => SiteState::Unknown,
+            };
+        }
         self.decisions
             .get(site)
             .map(|d| d.state)
@@ -955,7 +1083,147 @@ impl Registry {
     pub fn engaged(&self, id: &str) -> bool {
         self.devices
             .get(id)
-            .is_some_and(|d| d.monitoring() && self.site_engaged(&d.site))
+            .is_some_and(|d| d.monitoring() && self.device_engaged(d))
+    }
+
+    /// `d` can be reached from anywhere: at its own confirmed tailnet address
+    /// or through a gateway that has one.
+    fn has_remote_path(&self, d: &Device) -> bool {
+        d.remote_ip().is_some()
+            || d.cfg.via.as_deref().is_some_and(|gw| {
+                self.devices
+                    .get(&device_id(&d.site, gw))
+                    .is_some_and(|g| g.remote_ip().is_some())
+            })
+    }
+
+    /// `d` is worked with although its site is AWAY. Only its tailnet path is
+    /// used then: the addresses it has at its site may be other machines here.
+    fn reached_remotely(&self, d: &Device) -> bool {
+        !self.site_engaged(&d.site) && self.has_remote_path(d)
+    }
+
+    /// `d` as a machine of the system's own tailnet, at the address the user
+    /// gave it (or it was last used at): the tailnet, that address, and
+    /// whether it is connected there now. A tailnet address names the same
+    /// machine everywhere, unlike the private addresses of a site. Other
+    /// tailnets have devices of their own.
+    fn tailnet_entry(&self, d: &Device) -> Option<(&TailnetConfig, IpAddr, bool)> {
+        if self.is_tailnet(&d.site) || d.cfg.via.is_some() {
+            return None;
+        }
+        // One with `remote` names its machine there: only that one is used.
+        if d.cfg.remote.is_some() {
+            return None;
+        }
+        let t = self.cfg.tailnets.iter().find(|t| t.socket.is_none())?;
+        let v = self.tailnets.get(&t.id)?;
+        let ours = d.cfg.expected_ip_addrs();
+        let p = v.last.as_ref()?.peers.iter().find(|p| {
+            let ip = IpAddr::V4(p.ip);
+            ours.contains(&ip) || d.rec.current_ip == Some(ip)
+        })?;
+        let online = v.state == TailnetState::Connected && p.online && !p.expired;
+        Some((t, IpAddr::V4(p.ip), online))
+    }
+
+    /// The only address at which `d` may be used while its site is AWAY.
+    fn remote_address(&self, d: &Device) -> Option<IpAddr> {
+        if self.is_tailnet(&d.site) || self.site_state(&d.site) != SiteState::Away {
+            return None;
+        }
+        let (t, ip, online) = self.tailnet_entry(d)?;
+        // Userspace-mode `tailscaled` has no address on this computer: the
+        // system would send this elsewhere.
+        let me = self.tailnets.get(&t.id)?.last.as_ref()?.self_ip;
+        let routed = self.snapshot.as_ref().is_none_or(|s| {
+            me.is_some_and(|me| {
+                let mine = s.interfaces.iter().flat_map(|i| &i.addrs);
+                mine.into_iter().any(|a| a.addr() == IpAddr::V4(me))
+            })
+        });
+        // One machine configured at two sites is used as one of them: the
+        // one the user is at, else the first.
+        let taken = || {
+            self.devices.values().any(|o| {
+                o.id != d.id
+                    && !self.is_tailnet(&o.site)
+                    && (self.site_engaged(&o.site) || o.id < d.id)
+                    && (o.rec.current_ip == Some(ip) || o.cfg.expected_ip_addrs().contains(&ip))
+            })
+        };
+        (online && routed && !taken()).then_some(ip)
+    }
+
+    /// LabLink works with `d` now: at its site, or through a tailnet.
+    fn device_engaged(&self, d: &Device) -> bool {
+        self.site_engaged(&d.site) || self.has_remote_path(d) || self.remote_address(d).is_some()
+    }
+
+    /// Point the devices of AWAY sites that a tailnet reaches at their
+    /// address there: a private address of the site may be anybody's here.
+    /// Those it stopped reaching are parked. Returns the devices to check.
+    fn follow_remote(&mut self) -> Vec<String> {
+        let now: BTreeMap<String, IpAddr> = self
+            .devices
+            .values()
+            .filter_map(|d| Some((d.id.clone(), self.remote_address(d)?)))
+            .collect();
+        let before = std::mem::take(&mut self.remote);
+        for id in before.iter().filter(|id| !now.contains_key(*id)) {
+            // Back at its site it goes on as it is, else nothing checks it.
+            if let Some(d) = self.devices.get(id) {
+                if !self.site_engaged(&d.site) {
+                    self.devices.get_mut(id).expect("exists").park();
+                }
+            }
+        }
+        let mut wake = Vec::new();
+        // Back at the site: its own network again, if the device is known
+        // there. When it does not answer, the tailnet address is tried next.
+        for id in before.iter().filter(|id| !now.contains_key(*id)) {
+            let Some(d) = self.devices.get(id) else {
+                continue;
+            };
+            if !self.site_engaged(&d.site) {
+                continue;
+            }
+            let mut known: Vec<&AddressRecord> = d.rec.addresses.iter().collect();
+            known.sort_by_key(|a| std::cmp::Reverse(a.last_seen_ms));
+            let here = known
+                .into_iter()
+                .map(|a| a.ip)
+                .chain(d.cfg.expected_ip_addrs())
+                .find(|ip| d.rec.current_ip != Some(*ip) && self.is_attached_ip(*ip));
+            if let Some(ip) = here {
+                let d = self.devices.get_mut(id).expect("exists");
+                d.rec.current_ip = Some(ip);
+                d.net.reset();
+                d.reset_runtime_for_new_ip();
+                self.mark(id);
+                wake.push(id.clone());
+            }
+        }
+        for (id, ip) in &now {
+            let d = self.devices.get_mut(id).expect("exists");
+            let old = d.rec.current_ip;
+            if old != Some(*ip) {
+                d.rec.current_ip = Some(*ip);
+                d.net.reset();
+                d.reset_runtime_for_new_ip();
+                self.event(
+                    Some(id),
+                    "remote",
+                    format!("its site is away: using its tailnet address {ip}"),
+                );
+                self.mark(id);
+            }
+            if old != Some(*ip) || !before.contains(id) {
+                wake.push(id.clone());
+            }
+        }
+        self.remote = now.into_keys().collect();
+        wake
     }
 
     /// Ids of the sites that are not AWAY.
@@ -970,6 +1238,12 @@ impl Registry {
 
     /// The configured network containing `ip`, preferring `site`'s own.
     fn network_name_for(&self, site: Option<&str>, ip: IpAddr) -> Option<String> {
+        if let Some(t) = site.and_then(|s| self.cfg.tailnet(s)) {
+            return Some(t.id.clone());
+        }
+        if let Some(t) = self.tailnet_at(ip) {
+            return Some(t.name.clone());
+        }
         let pref: Vec<String> = match site {
             Some(s) => vec![s.to_string()],
             None => self.engaged_sites(),
@@ -979,13 +1253,32 @@ impl Registry {
             .map(|n| n.name.clone())
     }
 
+    /// The followed tailnet a scoped address belongs to.
+    fn tailnet_at(&self, ip: IpAddr) -> Option<&TailnetConfig> {
+        let (scope, _) = lablink_core::tailnet::unscoped(ip)?;
+        self.followed
+            .iter()
+            .find(|t| lablink_core::tailnet::scope(&t.id) == scope)
+    }
+
     /// Identities to match sightings against: devices of engaged sites only,
     /// so an address reused at another site is never attributed to an AWAY
-    /// site's device.
-    fn known_identities(&self) -> Vec<KnownIdentity> {
+    /// site's device. A tailnet's machines are matched only at that
+    /// tailnet's addresses, so the same machine (same host key) on two
+    /// networks is two devices, never an ambiguity.
+    fn known_identities(&self, ip: IpAddr) -> Vec<KnownIdentity> {
+        let scope = lablink_core::tailnet::unscoped(ip).map(|(s, _)| s);
         self.devices
             .values()
-            .filter(|d| self.site_engaged(&d.site))
+            .filter(|d| {
+                self.site_engaged(&d.site)
+                    || d.remote_ip() == Some(ip)
+                    || self.remote_address(d) == Some(ip)
+            })
+            .filter(|d| match scope {
+                Some(s) => lablink_core::tailnet::scope(&d.site) == s || d.remote_ip() == Some(ip),
+                None => !self.is_tailnet(&d.site),
+            })
             .map(Device::known_identity)
             .collect()
     }
@@ -1020,10 +1313,21 @@ impl Registry {
             .unwrap_or_default()
     }
 
+    /// Default gateways of the last snapshot, sorted.
+    pub fn gateways(&self) -> Vec<(String, IpAddr)> {
+        let mut v = match &self.snapshot {
+            Some(s) => s.gateways.clone(),
+            None => Vec::new(),
+        };
+        v.sort();
+        v
+    }
+
     // ------------------------------------------------------------- events --
 
     /// Record a history event (state transitions only, never heartbeats).
     pub fn event(&mut self, device: Option<&str>, kind: &str, message: String) {
+        let message = lablink_core::tailnet::reveal(&message);
         tracing::info!(device = device.unwrap_or("-"), kind, "{message}");
         let ev = HistoryEvent {
             ts_ms: lablink_core::time::now_ms(),
@@ -1098,7 +1402,7 @@ impl Registry {
     pub fn devices_at(&self, ip: IpAddr) -> Vec<String> {
         self.devices
             .values()
-            .filter(|d| d.rec.current_ip == Some(ip) && self.site_engaged(&d.site))
+            .filter(|d| d.rec.current_ip == Some(ip) && self.device_engaged(d))
             .map(|d| d.id.clone())
             .collect()
     }
@@ -1107,7 +1411,7 @@ impl Registry {
 
     pub fn plan(&self, name: &str, now: u64) -> Option<CheckPlan> {
         let d = self.devices.get(name)?;
-        if !d.monitoring() || !self.site_engaged(&d.site) {
+        if !d.monitoring() || !self.device_engaged(d) {
             return None;
         }
         let mut candidates: Vec<IpAddr> = Vec::new();
@@ -1150,11 +1454,22 @@ impl Registry {
                 || now.saturating_sub(d.last_port_check_ms)
                     >= self.cfg.daemon.port_check_interval_s * 1000);
         let icmp_usable = self.cfg.daemon.icmp && d.icmp_misses_while_up < 3;
+        // The tailnet is for when nothing answers on a local network.
+        if d.remote.is_some() {
+            let here = self.site_engaged(&d.site);
+            candidates.retain(|ip| d.may_use(*ip) && (here || tailscale_address(*ip)));
+            if let Some(ip) = d.remote_ip().filter(|ip| !candidates.contains(ip)) {
+                candidates.truncate(MAX_LOCAL_CANDIDATES);
+                candidates.push(ip);
+            }
+        }
         // Behind a gateway and not directly attached: only the expected
         // addresses, checked from the gateway, never probed from here.
         let via = self.route_via(d);
         let (candidates, hostnames_to_resolve) = if via.is_some() {
             (d.cfg.expected_ip_addrs(), Vec::new())
+        } else if let Some(ip) = self.remote_address(d) {
+            (vec![ip], Vec::new())
         } else {
             (candidates, hostnames_to_resolve)
         };
@@ -1182,6 +1497,20 @@ impl Registry {
         match self.devices.get(name) {
             Some(d) if self.route_via(d).is_some() => {
                 base = base.max(self.cfg.daemon.via_check_interval_s);
+                lablink_core::health::next_interval_s(
+                    d.net.state,
+                    d.net.consecutive_failures,
+                    base,
+                    self.cfg.daemon.offline_backoff_max_s.max(base),
+                )
+            }
+            // Slow only while healthy: an outage is confirmed at the normal pace.
+            Some(d)
+                if (self.is_tailnet(&d.site) || d.on_tailnet() || self.remote.contains(&d.id))
+                    && base >= 5
+                    && d.net.consecutive_failures == 0 =>
+            {
+                base = base.max(TAILNET_CHECK_INTERVAL_S);
                 lablink_core::health::next_interval_s(
                     d.net.state,
                     d.net.consecutive_failures,
@@ -1536,7 +1865,18 @@ impl Registry {
             names,
             host_keys: keys.clone(),
         };
-        let outcome = classify(&obs, &self.known_identities());
+        if self.is_tailnet(&self.devices[name].site) {
+            self.pin_from_same_machine(name, &keys, now);
+        }
+        let own = &self.devices[name];
+        let known = if own.on_tailnet() || self.reached_remotely(own) {
+            // Its tailnet, or the gateway in it, named this machine. Other
+            // sites' devices may share the key or the address.
+            vec![own.known_identity()]
+        } else {
+            self.known_identities(ip)
+        };
+        let outcome = classify(&obs, &known);
         tracing::debug!(device = name, %ip, ?outcome, "identity classification");
         let fps = || {
             keys.iter()
@@ -1602,6 +1942,14 @@ impl Registry {
                     pins.join(", ")
                 );
                 self.set_identity(name, IdentityState::Mismatch, Some(signal), ip, detail);
+                if keys.len() < 3 {
+                    // Maybe a cut-short scan, against a pin without a key
+                    // type: still a mismatch, but looked at again soon.
+                    let id_interval = self.cfg.daemon.identity_check_interval_s * 1000;
+                    let soon = id_interval.min(PARTIAL_KEYSCAN_RECHECK_MS);
+                    self.devices.get_mut(name).unwrap().last_identity_check_ms =
+                        now.saturating_sub(id_interval).saturating_add(soon);
+                }
             }
             MatchOutcome::IpReused { previous_owner } if previous_owner == name => {
                 self.release_ip(
@@ -1691,7 +2039,12 @@ impl Registry {
         // name) can be a different machine at each: an entry the user
         // accepted at another site would be imported here. Only an address
         // in a network of this device's site alone can vouch for it.
-        if let Some(other) = self.address_shared_with(&self.devices[name].site, ip) {
+        let shared = if self.is_tailnet(&self.devices[name].site) {
+            None // its scoped address names one machine of one network
+        } else {
+            self.address_shared_with(&self.devices[name].site, ip)
+        };
+        if let Some(other) = shared {
             let detail = format!(
                 "host key at {ip} is not pinned; ~/.ssh/known_hosts is not consulted because {ip} may be a machine of site '{other}' too; verify it, then run `lablink trust {name} --fingerprint SHA256:...`"
             );
@@ -1850,9 +2203,16 @@ impl Registry {
             }
             KeyProof::Inconclusive(why) => {
                 let detail = format!(
-                    "host key at {ip} matches the pin, but the host has not proved it holds the key yet ({why}); retrying at the next identity check"
+                    "host key at {ip} matches the pin, but the host has not proved it holds the key yet ({why}); trying again shortly"
                 );
-                self.devices.get_mut(name).unwrap().last_error = Some(detail.clone());
+                // Often a passing local or network failure: a verified device
+                // (maybe a gateway) must not stay unusable for a whole
+                // identity interval because of one.
+                let id_interval = self.cfg.daemon.identity_check_interval_s * 1000;
+                let soon = id_interval.min(PARTIAL_KEYSCAN_RECHECK_MS);
+                let d = self.devices.get_mut(name).unwrap();
+                d.last_identity_check_ms = now.saturating_sub(id_interval).saturating_add(soon);
+                d.last_error = Some(detail.clone());
                 self.set_identity(
                     name,
                     IdentityState::Unverified,
@@ -1968,8 +2328,11 @@ impl Registry {
                 .devices
                 .values()
                 .filter(|d| {
+                    // A re-check that is due anyway does not cover this: until
+                    // it succeeds a verified device would stay verified, and
+                    // it trusts the address it had.
                     d.rec.current_ip == Some(ip)
-                        && !d.identity_recheck
+                        && (!d.identity_recheck || d.identity == IdentityState::Verified)
                         && self.site_engaged(&d.site)
                 })
                 .filter(|d| {
@@ -2003,7 +2366,15 @@ impl Registry {
             }
         }
         self.note_key_sightings(obs, now);
-        let outcome = classify(obs, &self.known_identities());
+        let mut known = self.known_identities(ip);
+        if let Some(n) = allow_switch.filter(|n| {
+            self.devices
+                .get(*n)
+                .is_some_and(|d| d.remote_ip() == Some(ip))
+        }) {
+            known.retain(|k| k.name == n);
+        }
+        let outcome = classify(obs, &known);
         match outcome {
             MatchOutcome::Matched {
                 device,
@@ -2411,9 +2782,17 @@ impl Registry {
             d.auth
         };
         let site_state = self.site_state(&d.site);
+        let entry = self.tailnet_entry(d);
+        let remote = self.reached_remotely(d) || self.remote_address(d).is_some();
+        // Checked like a device of a site you are at.
+        let effective = if remote {
+            SiteState::Active
+        } else {
+            site_state
+        };
         let input = ColorInput {
             monitoring: d.monitoring(),
-            site: site_state,
+            site: effective,
             discovery: d.discovery(),
             network: d.net.state,
             ssh_enabled: d.cfg.ssh,
@@ -2423,7 +2802,7 @@ impl Registry {
             identity: d.identity,
         };
         let (color, mut reasons) = compute_color(&input);
-        if site_state == SiteState::Away && d.identity != IdentityState::Mismatch {
+        if effective == SiteState::Away && d.identity != IdentityState::Mismatch {
             reasons = vec![format!(
                 "site '{}' is away: not checked while you are at {}",
                 self.site_name(&d.site),
@@ -2435,7 +2814,7 @@ impl Registry {
         }
         if color != Color::Green
             && d.net.state != NetworkState::Unknown
-            && site_state != SiteState::Away
+            && effective != SiteState::Away
         {
             if let Some(e) = &d.last_error {
                 if !reasons.iter().any(|r| r == e) && color != Color::Gray {
@@ -2448,11 +2827,23 @@ impl Registry {
                 reasons.push(e.clone());
             }
         }
+        if let Some(v) = self.tailnets.get(&d.site) {
+            if v.state != TailnetState::Connected && d.identity != IdentityState::Mismatch {
+                reasons = vec![format!(
+                    "{} is not connected on this computer{}",
+                    self.site_name(&d.site),
+                    v.error
+                        .as_ref()
+                        .map(|e| format!(": {e}"))
+                        .unwrap_or_default()
+                )];
+            }
+        }
         // Lost its address to another host: say so, not "not checked yet".
         if d.rec.current_ip.is_none()
             && matches!(d.net.state, NetworkState::Unknown | NetworkState::Offline)
             && d.discovery() == DiscoveryState::Searching
-            && site_state != SiteState::Away
+            && effective != SiteState::Away
             && d.identity != IdentityState::Mismatch
         {
             if let Some((lost, _)) = d.released.iter().max_by_key(|(_, &t)| t) {
@@ -2461,7 +2852,37 @@ impl Registry {
                 )];
             }
         }
+        if let (Some(Err(e)), None) = (&d.remote, d.rec.current_ip) {
+            if color != Color::Green && d.identity != IdentityState::Mismatch {
+                reasons.push(format!("no path over Tailscale: {e}"));
+            }
+        }
         let latency_ms = if d.healthy() { d.latency_ms } else { None };
+        // What was true before the tailnet went down is not shown as current.
+        let cut_off = self.cut_off(d) && d.identity != IdentityState::Mismatch;
+        let (color, network, ssh_port, ssh_auth, identity, latency_ms) = if cut_off {
+            let port = match ssh_port {
+                PortState::Disabled => PortState::Disabled,
+                _ => PortState::Unknown,
+            };
+            (
+                Color::Gray,
+                NetworkState::Unknown,
+                port,
+                AuthState::Unknown,
+                IdentityState::Unknown,
+                None,
+            )
+        } else {
+            (
+                color,
+                d.net.state,
+                ssh_port,
+                ssh_auth,
+                d.identity,
+                latency_ms,
+            )
+        };
         Some(DeviceStatus {
             name: d.cfg.name.clone(),
             id: d.id.clone(),
@@ -2472,10 +2893,10 @@ impl Registry {
             color,
             ip: ip.map(|i| i.to_string()),
             discovery: d.discovery(),
-            network: d.net.state,
+            network,
             ssh_port,
             ssh_auth,
-            identity: d.identity,
+            identity,
             latency_ms,
             last_seen_ms: d.rec.last_seen_ms.map(|t| now.saturating_sub(t)),
             username: d.username(),
@@ -2488,7 +2909,32 @@ impl Registry {
                         .and_then(|a| a.interface.clone())
                 })
             }),
-            network_name: ip.and_then(|i| self.network_name_for(Some(&d.site), i)),
+            network_name: match &entry {
+                Some((t, a, _)) if ip == Some(*a) => Some(t.id.clone()),
+                _ => ip.and_then(|i| self.network_name_for(Some(&d.site), i)),
+            },
+            tailnet: match (self.tailnets.get(&d.site), entry) {
+                (Some(v), _) => Some(TailnetRoute {
+                    name: self.site_name(&d.site),
+                    online: v.state == TailnetState::Connected
+                        && v.last.as_ref().is_some_and(|l| {
+                            l.peers
+                                .iter()
+                                .any(|p| p.name == d.cfg.name && p.online && !p.expired)
+                        }),
+                }),
+                // At its site it is a device of the site, whatever its
+                // tailnet does.
+                (None, Some((t, _, _))) if site_state == SiteState::Away => Some(TailnetRoute {
+                    name: t.name.clone(),
+                    online: remote,
+                }),
+                _ if self.reached_remotely(d) => Some(TailnetRoute {
+                    name: "Tailscale".into(),
+                    online: true,
+                }),
+                _ => None,
+            },
             via: self
                 .route_via(d)
                 .map(|_| d.cfg.via.clone().unwrap_or_default()),
@@ -2518,16 +2964,24 @@ impl Registry {
 
     pub fn status_all(&self, now: u64) -> Vec<DeviceStatus> {
         self.devices
-            .keys()
-            .filter_map(|n| self.status(n, now))
+            .values()
+            .filter(|d| !self.is_tailnet(&d.site))
+            .filter_map(|d| self.status(&d.id, now))
             .collect()
     }
 
     /// Device ids in a scope: one site, every site, or (default) the sites
-    /// that are not AWAY.
+    /// that are not AWAY. A tailnet's machines are listed only when that
+    /// tailnet is named: what scripts and `doctor` see without naming one
+    /// does not change when a machine is enrolled somewhere.
     pub fn ids_in_scope(&self, site: Option<&str>, all: bool) -> Result<Vec<String>, ApiError> {
         if let Some(s) = site {
-            let id = self.cfg.site(s).map(|x| x.id.clone()).ok_or_else(|| {
+            let named = self
+                .cfg
+                .site(s)
+                .map(|x| x.id.clone())
+                .or_else(|| self.cfg.tailnet(s).map(|t| t.id.clone()));
+            let id = named.ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::DeviceNotFound,
                     format!("unknown site '{s}' (see `lablink sites`)"),
@@ -2543,7 +2997,8 @@ impl Registry {
         Ok(self
             .devices
             .values()
-            .filter(|d| all || self.site_engaged(&d.site))
+            .filter(|d| !self.is_tailnet(&d.site))
+            .filter(|d| all || self.site_engaged(&d.site) || self.reached_remotely(d))
             .map(|d| d.id.clone())
             .collect())
     }
@@ -2715,9 +3170,56 @@ impl Registry {
 
     /// Resolve for `lablink ssh/exec`; `batch` as in `resolve_inner`.
     pub fn resolve(&self, name: &str, batch: bool) -> Result<ResolveResult, ApiError> {
-        let name = self.require(name)?;
-        let d = &self.devices[&name];
-        self.resolve_inner(&name, d.username(), batch, false, false)
+        let id = self.require(name)?;
+        let d = &self.devices[&id];
+        let own = self.resolve_inner(&id, d.username(), batch, false, false);
+        // `site/name` names one network: use that one or fail.
+        if split_ref(name).0.is_some() || self.reachable(d) {
+            return own;
+        }
+        let Some(other) = self.same_machine_elsewhere(d) else {
+            return own;
+        };
+        let mut r = self.resolve_inner(&other.id, other.username(), batch, false, false)?;
+        r.fallback_for = Some(self.label_of(&id));
+        Ok(r)
+    }
+
+    /// `d` belongs to a tailnet this computer is not connected to now.
+    fn cut_off(&self, d: &Device) -> bool {
+        self.tailnets
+            .get(&d.site)
+            .is_some_and(|v| v.state != TailnetState::Connected)
+    }
+
+    /// LabLink can reach `d` now, through its gateway if it needs one.
+    fn reachable(&self, d: &Device) -> bool {
+        d.healthy()
+            && !self.cut_off(d)
+            && self
+                .route_via(d)
+                .is_none_or(|gw| self.gateway_target(&gw).is_ok())
+    }
+
+    /// The same physical machine on another network: a tailnet is involved
+    /// and it proved a host key that is pinned for `d` too. Never used for a
+    /// device whose own address presented a wrong key.
+    fn same_machine_elsewhere(&self, d: &Device) -> Option<&Device> {
+        if d.identity == IdentityState::Mismatch {
+            return None;
+        }
+        let pins = d.pinned_fingerprints();
+        self.devices
+            .values()
+            .filter(|o| o.id != d.id)
+            .filter(|o| self.is_tailnet(&o.site) || self.is_tailnet(&d.site))
+            .filter(|o| o.identity == IdentityState::Verified && self.reachable(o))
+            .filter(|o| {
+                o.observed_keys
+                    .iter()
+                    .any(|k| pins.contains(&k.fingerprint))
+            })
+            .max_by_key(|o| o.auth == AuthState::Ok)
     }
 
     /// Files requires verified, unambiguous pins and a fresh gateway route.
@@ -2757,6 +3259,11 @@ impl Registry {
             if self
                 .devices
                 .values()
+                .filter(|other| {
+                    // One machine on two networks is not an ambiguity.
+                    other.site == d.site
+                        || !(self.is_tailnet(&other.site) || self.is_tailnet(&d.site))
+                })
                 .any(|other| other.id != d.id && !pins.is_disjoint(&other.pinned_fingerprints()))
             {
                 return Err(ApiError::new(
@@ -2782,8 +3289,27 @@ impl Registry {
                 ),
             ));
         }
+        if self.cut_off(d) {
+            let v = &self.tailnets[&d.site];
+            return Err(ApiError::new(
+                ErrorCode::Unreachable,
+                format!(
+                    "tailnet {} is not connected on this computer ({})",
+                    self.site_name(&d.site),
+                    v.error.as_deref().unwrap_or("unknown reason")
+                ),
+            ));
+        }
         let ip = d.rec.current_ip.ok_or_else(|| {
-            if self.site_state(&d.site) == SiteState::Away {
+            if let Some(Err(e)) = &d.remote {
+                ApiError::new(
+                    ErrorCode::Unreachable,
+                    format!(
+                        "'{}' was not found on a local network, and there is no path over Tailscale: {e}",
+                        self.label_of(name)
+                    ),
+                )
+            } else if self.site_state(&d.site) == SiteState::Away && !self.reached_remotely(d) {
                 ApiError::new(
                     ErrorCode::Unreachable,
                     format!(
@@ -2849,7 +3375,12 @@ impl Registry {
                     lablink_ssh::proxy_command_through(&gt, batch_jump)
                 })
             }
-            None => None,
+            None => match (self.tailnet_at(ip), lablink_core::tailnet::unscoped(ip)) {
+                (Some(t), Some((_, v4))) => {
+                    Some(crate::tailnet::proxy_command(t, v4, d.cfg.ssh_port))
+                }
+                _ => None,
+            },
         };
         let has_pins = !d.pinned_fingerprints().is_empty();
         let usable = !d.usable_pins().is_empty();
@@ -2904,6 +3435,15 @@ impl Registry {
             ssh_options.insert("ControlPath".into(), "none".into());
             ssh_options.insert("ControlMaster".into(), "no".into());
             ssh_options.insert("ForwardAgent".into(), "no".into());
+        } else if let Some(path) = &d.cfg.identity_file {
+            ssh_options.retain(|k, _| {
+                !["IdentityFile", "IdentitiesOnly"]
+                    .iter()
+                    .any(|own| k.eq_ignore_ascii_case(own))
+            });
+            // Quoted: ssh would split the value at a space.
+            ssh_options.insert("IdentityFile".into(), format!("\"{path}\""));
+            ssh_options.insert("IdentitiesOnly".into(), "yes".into());
         }
         Ok(ResolveResult {
             schema_version: SCHEMA_VERSION,
@@ -2911,7 +3451,7 @@ impl Registry {
             id: d.id.clone(),
             site_name: self.site_name(&d.site),
             shared_name: self.label_of(&d.id) != d.cfg.name,
-            site_away: self.site_state(&d.site) == SiteState::Away,
+            site_away: !self.device_engaged(d),
             ip: ip.to_string(),
             port: d.cfg.ssh_port,
             ssh_host: d.ssh_host(self.cfg.sites.len() > 1),
@@ -2928,6 +3468,12 @@ impl Registry {
             connect_timeout_s: self.ssh_cfg().connect_timeout_s,
             ssh_options,
             proxy_command,
+            network_path: self
+                .cfg
+                .tailnet(&d.site)
+                .or_else(|| self.tailnet_at(ip))
+                .map(|t| t.name.clone()),
+            fallback_for: None,
         })
     }
 
@@ -3129,6 +3675,17 @@ impl Registry {
             return Err(ApiError::new(
                 ErrorCode::Refused,
                 format!("'{name}' is configured without SSH"),
+            ));
+        }
+        // Its last address may be anybody's machine where the user is now.
+        if !self.device_engaged(d) {
+            return Err(ApiError::new(
+                ErrorCode::Unreachable,
+                format!(
+                    "'{name}' belongs to {}, which is AWAY: its identity can only be read there (`lablink site use {}` if you are there)",
+                    self.site_name(&d.site),
+                    d.site
+                ),
             ));
         }
         let ip = d.rec.current_ip.ok_or_else(|| {
@@ -3398,13 +3955,19 @@ impl Registry {
         let devices = std::mem::take(&mut self.dirty_devices)
             .into_iter()
             .filter_map(|n| {
-                self.devices
-                    .get(&n)
-                    .map(|d| (n, serde_json::to_string(&d.rec).unwrap_or_default()))
+                self.devices.get(&n).map(|d| {
+                    let rec = d.persistent_record();
+                    (n, serde_json::to_string(&*rec).unwrap_or_default())
+                })
             })
             .collect();
         let discovered = std::mem::take(&mut self.dirty_discovered)
             .into_iter()
+            // Scoped addresses mean nothing to a version without tailnets,
+            // which can still read this configuration if it names none.
+            .filter(|ip| {
+                !self.cfg.tailnets.is_empty() || lablink_core::tailnet::unscoped(*ip).is_none()
+            })
             .filter_map(|ip| {
                 self.discovered
                     .get(&ip)
@@ -3544,6 +4107,34 @@ fn private_address(ip: IpAddr) -> bool {
     }
 }
 
+/// An address inside a tailnet: a scoped one, or one of the ranges Tailscale
+/// assigns from (100.64.0.0/10 and fd7a:115c:a1e0::/48).
+fn tailscale_address(ip: IpAddr) -> bool {
+    lablink_core::tailnet::unscoped(ip).is_some()
+        || match ip {
+            IpAddr::V4(v4) => u32::from(v4) >> 22 == 0x6440_0000 >> 22,
+            IpAddr::V6(v6) => v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+        }
+}
+
+/// Forget what is only true while a device is being checked.
+fn park(d: &mut Device) {
+    d.net.reset();
+    d.port.reset();
+    d.auth = AuthState::Unknown;
+    d.latency_ms = None;
+    if d.identity != IdentityState::Mismatch {
+        d.identity = IdentityState::Unknown;
+    }
+    d.identity_ip = None;
+    d.auth_ip = None;
+    d.port_opened = false;
+    d.auth_recheck = true;
+    for s in &mut d.services {
+        s.state = ServiceState::Unknown;
+    }
+}
+
 pub fn usable_address(ip: IpAddr) -> bool {
     if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
         return false;
@@ -3677,6 +4268,383 @@ impl Registry {
 }
 
 impl Registry {
+    /// Take in what a tailnet's `tailscaled` reported: create a device for
+    /// every machine that may run SSH, follow address changes, and drop
+    /// devices whose machine left the tailnet. Returns the devices that need
+    /// a monitor and the devices to check now.
+    pub fn apply_tailnet(
+        &mut self,
+        id: &str,
+        report: Result<lablink_core::tailnet::Snapshot, String>,
+        now: u64,
+    ) -> (Vec<String>, Vec<String>) {
+        let (mut new, mut wake) = (Vec::new(), Vec::new());
+        let Some(t) = self.followed.iter().find(|t| t.id == id).cloned() else {
+            return (new, wake);
+        };
+        let mut v = self.tailnets.remove(&t.id).unwrap_or_default();
+        let (state, error, snap) = match report {
+            Ok(s) if s.backend == "Running" => (TailnetState::Connected, None, Some(s)),
+            Ok(s) => (
+                TailnetState::LoggedOut,
+                Some(match s.backend.as_str() {
+                    "NeedsLogin" => "login needed".to_string(),
+                    "NeedsMachineAuth" => "waiting for admin approval".to_string(),
+                    b => format!("tailscaled is in state {}", lablink_core::printable(b)),
+                }),
+                None,
+            ),
+            Err(e) => (TailnetState::Unavailable, Some(e), None),
+        };
+        if v.state != state {
+            self.event(
+                None,
+                "tailnet",
+                format!(
+                    "tailnet {}: {}{}",
+                    t.name,
+                    state.as_str().to_lowercase(),
+                    error
+                        .as_ref()
+                        .map(|e| format!(" ({e})"))
+                        .unwrap_or_default()
+                ),
+            );
+            // Check everything on it again as soon as it changes state.
+            wake.extend(
+                self.devices
+                    .values()
+                    .filter(|d| d.site == t.id)
+                    .map(|d| d.id.clone()),
+            );
+        }
+        v.state = state;
+        v.error = error;
+        let Some(snap) = snap else {
+            self.tailnets.insert(t.id.clone(), v);
+            wake.extend(self.refresh_remotes());
+            wake.extend(self.follow_remote());
+            return (new, wake);
+        };
+        // The configured devices first: their machines are not tracked twice.
+        let was = v.last.replace(snap.clone());
+        self.tailnets.insert(t.id.clone(), v.clone());
+        wake.extend(self.refresh_remotes());
+        v.last = was;
+        if t.id == lablink_core::config::OWN_TAILNET_ID {
+            return (new, wake); // only the user's own devices are used
+        }
+        let mut present = BTreeSet::new();
+        for p in snap.peers.iter().filter(|p| p.may_have_ssh()) {
+            if self.configured_at(&t, p.ip).is_some() {
+                continue; // removed below if it was tracked before
+            }
+            let dev_id = device_id(&t.id, &p.name);
+            present.insert(dev_id.clone());
+            let ip = lablink_core::tailnet::scoped(&t.id, p.ip);
+            if !self.devices.contains_key(&dev_id) {
+                let mut d = Device::new(DeviceConfig::named(&p.name), &t.id, false);
+                d.rec.adopted = true;
+                d.rec.first_seen_ms = Some(now);
+                self.devices.insert(dev_id.clone(), d);
+                self.event(
+                    Some(&dev_id),
+                    "tailnet_joined",
+                    format!("found in tailnet {} at {}", t.name, p.ip),
+                );
+                self.mark(&dev_id);
+                self.urgent = true;
+                new.push(dev_id.clone());
+            }
+            let was_online = v
+                .last
+                .as_ref()
+                .and_then(|l| l.peers.iter().find(|o| o.name == p.name))
+                .map(|o| o.online);
+            let d = self.devices.get_mut(&dev_id).expect("just ensured");
+            d.cfg.expected_ips = vec![ip.to_string()];
+            if d.cfg.usernames.is_empty() {
+                d.cfg.usernames = t.usernames.clone();
+            }
+            if d.rec.current_ip != Some(ip) {
+                let old = d.rec.current_ip.replace(ip);
+                d.rec.addresses.retain(|a| a.ip == ip);
+                d.reset_runtime_for_new_ip();
+                if let Some(o) = old {
+                    self.event(
+                        Some(&dev_id),
+                        "ip_changed",
+                        format!("IP changed {o} -> {ip}"),
+                    );
+                }
+                self.mark(&dev_id);
+                wake.push(dev_id.clone());
+            } else if was_online.is_some_and(|w| w != p.online) {
+                wake.push(dev_id.clone());
+            }
+            self.adopt_login_of_same_machine(&dev_id);
+        }
+        let gone: Vec<String> = self
+            .devices
+            .values()
+            .filter(|d| d.site == t.id && !present.contains(&d.id))
+            .map(|d| d.id.clone())
+            .collect();
+        v.missing.retain(|k, _| gone.contains(k));
+        for g in gone {
+            let since = *v.missing.entry(g.clone()).or_insert(now);
+            if now.saturating_sub(since) < TAILNET_GONE_MS {
+                continue;
+            }
+            v.missing.remove(&g);
+            self.devices.remove(&g);
+            self.dirty_devices.remove(&g);
+            self.removed_devices.insert(g.clone());
+            self.known_hosts_dirty = true;
+            self.urgent = true;
+            self.event(
+                None,
+                "tailnet_left",
+                format!("'{g}' is no longer tracked: its machine left tailnet {} or is a configured device now", t.name),
+            );
+            wake.push(g); // its monitor sees it is gone and stops
+        }
+        v.last = Some(snap);
+        self.tailnets.insert(t.id.clone(), v);
+        wake.extend(self.follow_remote());
+        new.sort();
+        wake.retain(|w| !new.contains(w));
+        (new, wake)
+    }
+
+    /// The configured device that already covers the machine at `ip` of the
+    /// system tailnet. Addresses of other tailnets are never compared: the
+    /// same address there is another machine.
+    fn configured_at(
+        &self,
+        t: &lablink_core::config::TailnetConfig,
+        ip: std::net::Ipv4Addr,
+    ) -> Option<&Device> {
+        let scoped = lablink_core::tailnet::scoped(&t.id, ip);
+        let ip = IpAddr::V4(ip);
+        self.devices.values().find(|d| {
+            !self.is_tailnet(&d.site)
+                && (d.remote_ip() == Some(scoped)
+                    || t.socket.is_none()
+                        && (d.rec.current_ip == Some(ip)
+                            || d.cfg.expected_ip_addrs().contains(&ip)))
+        })
+    }
+
+    /// Where the followed tailnets say a device with `remote.tailscale` is.
+    fn locate_remote(
+        &self,
+        want: &lablink_core::config::TailscaleRemote,
+    ) -> Result<IpAddr, String> {
+        let mut why = None;
+        for t in &self.followed {
+            let Some(v) = self.tailnets.get(&t.id) else {
+                continue;
+            };
+            let found = match (v.state, &v.last) {
+                (TailnetState::Connected, Some(s)) => s.locate(want),
+                _ => Err(v.error.clone().unwrap_or_else(|| "not connected".into())),
+            };
+            match found {
+                Ok(ip) => return Ok(lablink_core::tailnet::scoped(&t.id, ip)),
+                Err(e) => why = Some(e),
+            }
+        }
+        Err(why.unwrap_or_else(|| "Tailscale has not been asked yet".into()))
+    }
+
+    /// Follow what the tailnets say about devices with `remote.tailscale`. A
+    /// device whose tailnet, address or node is no longer confirmed loses the
+    /// path at once. Returns the devices to check now.
+    fn refresh_remotes(&mut self) -> Vec<String> {
+        let mut wake = Vec::new();
+        for id in self.device_names() {
+            let d = &self.devices[&id];
+            let Some(want) = d.cfg.remote.as_ref().and_then(|r| r.tailscale.clone()) else {
+                continue;
+            };
+            let now = self.locate_remote(&want);
+            if d.remote.as_ref() == Some(&now) {
+                continue;
+            }
+            let (site, name) = (d.site.clone(), d.cfg.name.clone());
+            let away = !self.site_engaged(&site);
+            let d = self.devices.get_mut(&id).expect("exists");
+            let before = d.remote.replace(now.clone());
+            if d.on_tailnet() && d.rec.current_ip != d.remote_ip() {
+                d.unlocate();
+            }
+            let behind: Vec<String> = self
+                .devices
+                .values()
+                .filter(|o| o.site == site && o.cfg.via.as_deref() == Some(name.as_str()))
+                .map(|o| o.id.clone())
+                .collect();
+            match (before, now) {
+                (Some(Ok(_)), Err(e)) => {
+                    self.event(
+                        Some(&id),
+                        "remote_unavailable",
+                        format!("no path over Tailscale: {e}"),
+                    );
+                    if away {
+                        // Not looked at any more: nothing stale stays shown.
+                        for o in &behind {
+                            park(self.devices.get_mut(o).expect("exists"));
+                        }
+                    }
+                }
+                (_, Ok(ip)) => self.event(
+                    Some(&id),
+                    "remote_available",
+                    format!("reachable over Tailscale at {ip}"),
+                ),
+                _ => {}
+            }
+            self.leave_away_address(&id);
+            wake.extend(behind);
+            wake.push(id);
+        }
+        wake
+    }
+
+    /// While its site is AWAY, a device with a confirmed tailnet address is
+    /// not at the local address it had there.
+    fn leave_away_address(&mut self, id: &str) {
+        let d = &self.devices[id];
+        let elsewhere = d.rec.current_ip.is_some() && d.rec.current_ip != d.remote_ip();
+        if d.remote_ip().is_some() && elsewhere && !self.site_engaged(&d.site) {
+            self.devices.get_mut(id).expect("exists").unlocate();
+        }
+    }
+
+    /// A new tailnet machine presents a host key that is already pinned for
+    /// one of the user's devices: it is that machine on another network, and
+    /// the same pin applies. It still has to prove it holds the key.
+    fn pin_from_same_machine(&mut self, name: &str, keys: &[HostKey], now: u64) {
+        if !self.devices[name].pinned_fingerprints().is_empty() {
+            return;
+        }
+        let found = self
+            .devices
+            .values()
+            .filter(|o| o.id != name && o.identity != IdentityState::Mismatch)
+            .find_map(|o| {
+                let pins = o.pinned_fingerprints();
+                keys.iter()
+                    .find(|k| pins.contains(&k.fingerprint))
+                    .map(|k| (o.id.clone(), k.clone()))
+            });
+        let Some((other, k)) = found else { return };
+        let d = self.devices.get_mut(name).expect("exists");
+        d.rec.pinned.push(PinnedKey {
+            key_type: k.key_type,
+            fingerprint: k.fingerprint.clone(),
+            public_key: k.public_key,
+            source: "same_machine".into(),
+            pinned_at_ms: now,
+        });
+        self.known_hosts_dirty = true;
+        self.urgent = true;
+        self.event(
+            Some(name),
+            "key_pinned",
+            format!(
+                "pinned host key {} (already pinned for '{other}')",
+                k.fingerprint
+            ),
+        );
+        self.mark(name);
+        self.adopt_login_of_same_machine(name);
+    }
+
+    /// Log in to a tailnet machine the way its configured twin does: the
+    /// same users, and the same `Host` block of `~/.ssh/config`.
+    fn adopt_login_of_same_machine(&mut self, name: &str) {
+        let pins = self.devices[name].pinned_fingerprints();
+        if pins.is_empty() {
+            return;
+        }
+        let multi = self.cfg.sites.len() > 1;
+        let login = self
+            .devices
+            .values()
+            .filter(|o| !self.is_tailnet(&o.site))
+            .find(|o| !pins.is_disjoint(&o.pinned_fingerprints()))
+            .map(|o| (o.auth_usernames(), o.ssh_host(multi)));
+        if let Some((users, host)) = login {
+            let d = self.devices.get_mut(name).expect("exists");
+            let users: Vec<String> = users.into_iter().flatten().collect();
+            if !users.is_empty() {
+                d.cfg.usernames = users;
+            }
+            d.cfg.ssh_host = Some(host);
+        }
+    }
+
+    /// Every tailnet with all its machines, for `lablink status`.
+    pub fn tailnet_statuses(&self, now: u64) -> Vec<TailnetStatus> {
+        self.cfg
+            .tailnets
+            .iter()
+            .map(|t| {
+                let v = self.tailnets.get(&t.id).cloned().unwrap_or_default();
+                let connected = v.state == TailnetState::Connected;
+                let last = v.last.as_ref();
+                let peers = last.map(|l| l.peers.as_slice()).unwrap_or_default();
+                TailnetStatus {
+                    id: t.id.clone(),
+                    name: t.name.clone(),
+                    state: v.state,
+                    error: v.error.clone(),
+                    self_name: last.and_then(|l| l.self_name.clone()),
+                    self_ip: last.and_then(|l| l.self_ip).map(|i| i.to_string()),
+                    peers: peers
+                        .iter()
+                        .map(|p| {
+                            let d = self
+                                .configured_at(t, p.ip)
+                                .or_else(|| self.devices.get(&device_id(&t.id, &p.name)));
+                            let status = d.and_then(|d| self.status(&d.id, now));
+                            TailnetPeer {
+                                name: p.name.clone(),
+                                hostname: p.hostname.clone(),
+                                os: p.os.clone(),
+                                ip: p.ip.to_string(),
+                                online: connected.then_some(p.online && !p.expired),
+                                last_seen_ms: if connected && p.online {
+                                    Some(0)
+                                } else {
+                                    let ours = d.and_then(|d| d.rec.last_seen_ms);
+                                    p.last_seen_ms.max(ours).map(|s| now.saturating_sub(s))
+                                },
+                                device: d.map(|d| self.reference_to(d)),
+                                status,
+                            }
+                        })
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// A name for `d` that keeps meaning it when other machines join:
+    /// tailnet machines always with their tailnet.
+    fn reference_to(&self, d: &Device) -> String {
+        if self.is_tailnet(&d.site) {
+            d.id.clone()
+        } else {
+            self.label_of(&d.id)
+        }
+    }
+}
+
+impl Registry {
     /// The gateway to use for `d`, if it is configured with `via` and none of
     /// its expected addresses lies on a directly attached network.
     pub fn route_via(&self, d: &Device) -> Option<String> {
@@ -3687,7 +4655,7 @@ impl Registry {
                 .iter()
                 .any(|ip| s.interface_for(*ip).is_some())
         });
-        (!attached).then_some(gw)
+        (!attached || self.reached_remotely(d)).then_some(gw)
     }
 
     /// A ready-to-use OpenSSH target for a gateway: it must be reachable,
@@ -3898,7 +4866,8 @@ impl Registry {
     /// engaged (they are evidence for that site; nothing is attached).
     fn note_key_sightings(&mut self, obs: &Observation, now: u64) {
         let Some(ip) = obs.ip else { return };
-        if obs.host_keys.is_empty() {
+        // A key seen through a tailnet says nothing about where we are.
+        if obs.host_keys.is_empty() || tailscale_address(ip) {
             return;
         }
         let hits: Vec<String> = self
@@ -3958,6 +4927,7 @@ impl Registry {
             self.invalidate_scan_memos();
         }
         let mut wake = Vec::new();
+        let mut arrived = BTreeSet::new();
         for d in &decisions {
             let old = self.decisions.get(&d.site).map(|o| (o.state, o.confidence));
             if old.map(|o| o.0) != Some(d.state) {
@@ -3988,6 +4958,9 @@ impl Registry {
                 if d.state == SiteState::Away {
                     self.park_site(&d.site);
                 } else {
+                    if old.map(|o| o.0) == Some(SiteState::Away) {
+                        arrived.insert(d.site.clone());
+                    }
                     wake.extend(
                         self.devices
                             .values()
@@ -4009,6 +4982,17 @@ impl Registry {
             .into_iter()
             .map(|a| (a.site.clone(), a))
             .collect();
+        for id in self.device_names() {
+            let d = self.devices.get_mut(&id).expect("exists");
+            if d.remote.is_none() {
+                continue;
+            }
+            if arrived.contains(&d.site) && d.on_tailnet() {
+                d.unlocate(); // look for it on the local network first
+            }
+            self.leave_away_address(&id);
+        }
+        wake.extend(self.follow_remote());
         wake
     }
 
@@ -4092,21 +5076,10 @@ impl Registry {
     /// addresses and any security finding.
     fn park_site(&mut self, site: &str) {
         for d in self.devices.values_mut().filter(|d| d.site == site) {
-            d.net.reset();
-            d.port.reset();
-            d.auth = AuthState::Unknown;
-            d.latency_ms = None;
-            if d.identity != IdentityState::Mismatch {
-                d.identity = IdentityState::Unknown;
-            }
-            d.identity_ip = None;
-            d.auth_ip = None;
-            d.port_opened = false;
-            d.auth_recheck = true;
-            for s in &mut d.services {
-                s.state = ServiceState::Unknown;
-            }
+            d.park();
         }
+        // Reached through a tailnet or not is decided anew.
+        self.remote.retain(|id| split_ref(id).0 != Some(site));
     }
 
     /// Choose the active site by hand, or return to automatic detection.
@@ -4681,6 +5654,30 @@ mod security_tests {
             .plan("default/dev", now + RELEASED_RECHECK_MS + 1)
             .unwrap();
         assert!(later.candidates.contains(&ip), "{:?}", later.candidates);
+    }
+
+    /// A discovery scan that saw the key before the proof leaves a re-check
+    /// due on a verified device; a new MAC address then still counts.
+    #[test]
+    fn a_new_mac_counts_while_an_identity_check_is_due() {
+        let ip: IpAddr = "10.9.0.31".parse().unwrap();
+        let mut r = reg("sites:\n- id: a\n  name: A\n  devices:\n  - name: box\n    expected_ips: [10.9.0.31]\n");
+        let d = r.device_mut("a/box").unwrap();
+        d.rec.current_ip = Some(ip);
+        d.rec.learned_macs.insert("02:4c:4c:00:00:01".into());
+        d.identity = IdentityState::Verified;
+        d.identity_ip = Some(ip);
+        d.identity_recheck = true;
+        let sighting = Observation {
+            ip: Some(ip),
+            mac: Some("02:4c:4c:00:00:99".into()),
+            names: vec![],
+            host_keys: vec![],
+        };
+        assert_eq!(r.observe(&sighting, "neighbor", None, 1), ["a/box"]);
+        assert_eq!(r.device("a/box").unwrap().identity, IdentityState::Unknown);
+        // Reported once.
+        assert!(r.observe(&sighting, "neighbor", None, 2).is_empty());
     }
 
     #[test]

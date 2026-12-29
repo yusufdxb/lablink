@@ -9,10 +9,11 @@ changes.** LabLink finds each device on your network, refuses to connect if
 its SSH host key is not the one you approved, and shows whether it is healthy.
 
 It is for robotics labs, workshops and anyone with a handful of Jetsons,
-robots and Linux workstations on DHCP. It runs on your Ubuntu computer as a
-command-line tool and a desktop app. Nothing is installed on the devices.
+robots and Linux workstations on DHCP. It runs on your Ubuntu computer, or as
+an unsigned preview on your Mac, as a command-line tool and a desktop app.
+Nothing is installed on the devices.
 
-![The LabLink desktop app showing the devices of one site](docs/screenshots/devices-site.png)
+![The LabLink desktop app showing the devices of one site](docs/screenshots/devices.png)
 
 ## Quick Install
 
@@ -33,8 +34,17 @@ lablink init
 
 To upgrade later, run `lablink update`.
 
+**0.4.6 is a pre-release.** The installer and `lablink update` stay at 0.4.4.
+The pictures and ROS Connect on this page are of 0.4.6. To try it, take the
+`.deb` from the [releases page](https://github.com/yusufdxb/lablink/releases)
+and follow [these steps](docs/INSTALL.md#installing-a-package-you-were-given-and-going-back).
+
 Prefer to do it by hand, without root, or from source? See
 [docs/INSTALL.md](docs/INSTALL.md).
+
+On a **Mac with Apple silicon** LabLink is an unsigned preview: a disk image
+from the [releases page](https://github.com/yusufdxb/lablink/releases) that
+macOS blocks until you allow it. The steps: [docs/MACOS.md](docs/MACOS.md).
 
 ## Connect your first device
 
@@ -66,6 +76,18 @@ $ lablink ssh jetson-a
 lablink: jetson-a -> ops@10.42.0.31:22 (host key pinned by LabLink)
 ```
 
+## ROS 2, when SSH works but topics do not
+
+Optional: `lablink ros connect jetson-a` finds out why ROS 2 on your computer
+and the robot do not see each other (Wi-Fi without multicast, domains, DDS
+interfaces, Humble and Jazzy, firewalls), sets up an environment that does,
+and proves it with messages in both directions. It never restarts the
+robot's nodes. When only SSH gets through, a relay can carry topics, if you
+allow it; it sends nothing to the robot except topics you name. On a direct
+connection LabLink does not limit what your ROS programs send
+([who can command a robot](docs/ROS.md#who-can-command-a-robot)). New, and not
+yet tested with a real robot: [docs/ROS.md](docs/ROS.md).
+
 ## Why not just...
 
 - **`~/.ssh/config`?** It maps a name to an address that you keep up to date.
@@ -92,9 +114,13 @@ lablink sites                               # the places you work at, and which 
 have [fixed exit codes](docs/AUTOMATION.md#exit-code-contract), so scripts and
 coding agents can use them.
 
-| Files | Health |
+| One device | ROS Connect |
 |---|---|
-| ![Files workspace with an upload in the queue](docs/screenshots/files-workspace.png) | ![Health with one device asleep, as expected](docs/screenshots/health.png) |
+| ![A device: terminal, files, ROS and its state](docs/screenshots/device.png) | ![ROS Connect with one Connect button](docs/screenshots/ros.png) |
+| **Files** | **An identity that changed** |
+| ![Files with an upload](docs/screenshots/files.png) | ![Security stop after a changed host key](docs/screenshots/identity-changed.png) |
+
+All pages: [docs/GUI.md](docs/GUI.md).
 
 ## Security
 
@@ -113,15 +139,19 @@ coding agents can use them.
 - **It is local.** A small daemon runs as you, not as root, and listens only
   on a private Unix socket.
 
+Machines on one or more Tailscale networks: [docs/TAILNETS.md](docs/TAILNETS.md).
+
 More: [SECURITY.md](SECURITY.md), [how identity works](docs/SSH_IDENTITY.md)
 and the [threat model](docs/THREAT_MODEL.md).
 
 ## Limitations
 
-- Packages exist only for Ubuntu 20.04, 22.04 and 24.04 on x86_64.
-- macOS: the command line and daemon work when
-  [built from source](docs/PORTABILITY.md); the desktop app is not tested.
+- Packages exist for Ubuntu 20.04, 22.04 and 24.04 on x86_64 and for
+  [macOS on Apple silicon](docs/MACOS.md). The Mac app is an unsigned preview:
+  macOS blocks it until you allow it. Intel Macs are not supported.
 - ARM64 Linux is compile-checked, not tested. Windows is not supported.
+- ROS Connect was tested with simulated robots only, not yet with a physical
+  Jetson or robot.
 - Active scans cover IPv4 only.
 - Before 1.0, a minor version may change the command line; the
   [changelog](CHANGELOG.md) lists every such change.

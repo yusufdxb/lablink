@@ -1839,12 +1839,13 @@ dependencies = [
 
 [[package]]
 name = "lablink-cli"
-version = "0.4.4"
+version = "0.4.6"
 dependencies = [
  "clap",
  "lablink-core",
  "lablink-daemon",
  "lablink-doctor",
+ "lablink-ros",
  "lablink-setup",
  "lablink-ssh",
  "libc",
@@ -1855,7 +1856,7 @@ dependencies = [
 
 [[package]]
 name = "lablink-core"
-version = "0.4.4"
+version = "0.4.6"
 dependencies = [
  "ipnet",
  "libc",
@@ -1868,12 +1869,13 @@ dependencies = [
 
 [[package]]
 name = "lablink-daemon"
-version = "0.4.4"
+version = "0.4.6"
 dependencies = [
  "clap",
  "ipnet",
  "lablink-core",
  "lablink-discovery",
+ "lablink-ros",
  "lablink-setup",
  "lablink-ssh",
  "libc",
@@ -1889,7 +1891,7 @@ dependencies = [
 
 [[package]]
 name = "lablink-discovery"
-version = "0.4.4"
+version = "0.4.6"
 dependencies = [
  "ipnet",
  "lablink-core",
@@ -1904,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "lablink-doctor"
-version = "0.4.4"
+version = "0.4.6"
 dependencies = [
  "lablink-core",
  "lablink-ssh",
@@ -1914,10 +1916,11 @@ dependencies = [
 
 [[package]]
 name = "lablink-files"
-version = "0.4.4"
+version = "0.4.6"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
+ "futures-util",
  "lablink-core",
  "lablink-ssh",
  "libc",
@@ -1934,15 +1937,20 @@ dependencies = [
 
 [[package]]
 name = "lablink-gui"
-version = "0.4.4"
+version = "0.4.6"
 dependencies = [
  "eframe",
  "jiff",
  "lablink-core",
  "lablink-doctor",
  "lablink-files",
+ "lablink-ros",
  "lablink-setup",
  "lablink-ssh",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "rfd",
  "serde_json",
  "tempfile",
@@ -1951,14 +1959,30 @@ dependencies = [
 
 [[package]]
 name = "lablink-platform"
-version = "0.4.4"
+version = "0.4.6"
 dependencies = [
  "libc",
 ]
 
 [[package]]
+name = "lablink-ros"
+version = "0.4.6"
+dependencies = [
+ "ipnet",
+ "lablink-core",
+ "lablink-doctor",
+ "lablink-platform",
+ "lablink-ssh",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "lablink-setup"
-version = "0.4.4"
+version = "0.4.6"
 dependencies = [
  "ipnet",
  "lablink-core",
@@ -1974,7 +1998,7 @@ dependencies = [
 
 [[package]]
 name = "lablink-ssh"
-version = "0.4.4"
+version = "0.4.6"
 dependencies = [
  "base64",
  "lablink-core",

@@ -15,7 +15,7 @@ Captured from the development binary under Xvfb. The IPC/site data are disposabl
 Reproduce after building the CLI/GUI:
 
 ```bash
-xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- python3 scripts/capture-onboarding-gui.py
+xvfb-run -a -s '-noreset -screen 0 1280x900x24' dbus-run-session -- python3 scripts/capture-onboarding-gui.py
 ```
 
 The script only types usernames, key paths and friendly names into GUI widgets. It does not type into, read from, or record the authentication terminal. It cleans up its disposable server, agent and GUI on completion.

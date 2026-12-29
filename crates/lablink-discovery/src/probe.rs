@@ -50,7 +50,13 @@ pub async fn tcp_probe(addr: SocketAddr, timeout: Duration) -> TcpOutcome {
         Ok(Err(e)) => match e.raw_os_error() {
             Some(libc::ECONNREFUSED) => TcpOutcome::Refused(start.elapsed()),
             Some(libc::EHOSTUNREACH) | Some(libc::ENETUNREACH) | Some(libc::EHOSTDOWN) => {
-                TcpOutcome::Unreachable(e.to_string())
+                // Denied, macOS answers at once, also for a device that is on.
+                let quick = start.elapsed() < Duration::from_millis(50);
+                TcpOutcome::Unreachable(if quick && lablink_platform::local_network_denied() {
+                    lablink_platform::LOCAL_NETWORK_DENIED.into()
+                } else {
+                    e.to_string()
+                })
             }
             Some(libc::ETIMEDOUT) => TcpOutcome::Timeout,
             _ => TcpOutcome::Error(e.to_string()),
@@ -72,7 +78,10 @@ pub enum IcmpOutcome {
 static SEQ: AtomicU16 = AtomicU16::new(1);
 
 /// One ICMP echo request over an unprivileged datagram ICMP socket.
-/// The kernel assigns the identifier and computes the checksum.
+/// Linux assigns the identifier, computes the checksum and delivers only this
+/// socket's replies, without their IP header. macOS does none of that: a
+/// packet without a checksum is dropped, every reply from the address reaches
+/// every such socket, and it starts with the IP header.
 pub async fn icmp_echo(ip: IpAddr, timeout: Duration) -> IcmpOutcome {
     let IpAddr::V4(v4) = ip else {
         return IcmpOutcome::Unsupported("ICMPv6 echo not implemented".into());
@@ -98,6 +107,11 @@ pub async fn icmp_echo(ip: IpAddr, timeout: Duration) -> IcmpOutcome {
     pkt[0] = 8; // echo request
     pkt[6..8].copy_from_slice(&seq.to_be_bytes());
     pkt[8..24].copy_from_slice(b"lablink-liveness");
+    if cfg!(target_os = "macos") {
+        pkt[4..6].copy_from_slice(&(std::process::id() as u16).to_be_bytes());
+        let sum = checksum(&pkt);
+        pkt[2..4].copy_from_slice(&sum.to_be_bytes());
+    }
 
     let start = Instant::now();
     let fut = async {
@@ -115,7 +129,7 @@ pub async fn icmp_echo(ip: IpAddr, timeout: Duration) -> IcmpOutcome {
         loop {
             let mut g = fd.readable().await?;
             match g.try_io(|s| s.get_ref().read(&mut buf)) {
-                Ok(Ok(n)) if n >= 8 && buf[0] == 0 && buf[6..8] == seq.to_be_bytes() => {
+                Ok(Ok(n)) if is_reply(&buf[..n], &pkt, cfg!(target_os = "macos")) => {
                     return Ok::<Duration, io::Error>(start.elapsed())
                 }
                 Ok(Ok(_)) => continue, // unrelated or stale reply
@@ -135,6 +149,35 @@ pub async fn icmp_echo(ip: IpAddr, timeout: Duration) -> IcmpOutcome {
             _ => IcmpOutcome::Unreachable(e.to_string()),
         },
     }
+}
+
+/// The Internet checksum (RFC 1071) of an even number of bytes.
+fn checksum(b: &[u8]) -> u16 {
+    let mut sum: u32 = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u32::from(u16::from_be_bytes(*c)))
+        .sum();
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// `got` is the echo reply to `sent`. With `raw`, `got` starts with the IPv4
+/// header and may answer another program, so the identifier counts too.
+fn is_reply(got: &[u8], sent: &[u8], raw: bool) -> bool {
+    let icmp = if raw {
+        let header = usize::from(got.first().copied().unwrap_or(0) & 0x0f) * 4;
+        got.get(header..).unwrap_or_default()
+    } else {
+        got
+    };
+    icmp.len() >= 8
+        && icmp[0] == 0
+        && icmp[6..8] == sent[6..8]
+        && (!raw || icmp[4..6] == sent[4..6])
 }
 
 /// Resolve a hostname with the system resolver (`getaddrinfo`: /etc/hosts,
@@ -187,6 +230,24 @@ mod tests {
             IcmpOutcome::Unsupported(e) => eprintln!("SKIP: unprivileged ICMP unavailable: {e}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn echo_replies_are_recognized_with_and_without_the_ip_header() {
+        let sent = [8, 0, 0, 0, 0x12, 0x34, 0, 7];
+        let mut reply = sent;
+        reply[0] = 0;
+        assert!(is_reply(&reply, &sent, false));
+        assert!(!is_reply(&sent, &sent, false), "the request itself");
+        let mut raw = vec![0x45; 20];
+        raw.extend(reply);
+        assert!(is_reply(&raw, &sent, true));
+        raw[24] ^= 1;
+        assert!(!is_reply(&raw, &sent, true), "another program's");
+        for n in 0..raw.len() {
+            is_reply(&raw[..n], &sent, true);
+        }
+        assert_eq!(checksum(&[8, 0, 0, 0, 0x12, 0x34, 0, 7]), 0xe5c4);
     }
 
     #[tokio::test]

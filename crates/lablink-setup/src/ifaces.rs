@@ -1,7 +1,7 @@
 //! Local IPv4 networks of this machine, for first-run network selection and
 //! site creation.
 //!
-//! Read from `getifaddrs(3)`, `/sys/class/net` and (for the site detection
+//! Read from `getifaddrs(3)`, `/sys/class/net` (on macOS: the driver) and (for the site detection
 //! hints) the default routes, the ARP table and the Wi-Fi SSID; nothing is
 //! sent on the network. Whether a network may be actively scanned is decided
 //! by the same rule the daemon enforces (`lablink_core::net::validate_scan_range`).
@@ -77,7 +77,58 @@ impl LocalNetwork {
     }
 }
 
+/// The driver says that the interface is IEEE 802.11 (`SIOCGIFMEDIA`).
+#[cfg(target_os = "macos")]
+fn is_wifi(ifname: &str) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    /// `struct ifmediareq` of net/if.h, which is packed to 4 bytes.
+    #[repr(C, packed(4))]
+    struct MediaReq {
+        name: [libc::c_char; 16],
+        current: libc::c_int,
+        mask: libc::c_int,
+        status: libc::c_int,
+        active: libc::c_int,
+        count: libc::c_int,
+        list: *mut libc::c_int,
+    }
+    const SIOCGIFMEDIA: libc::c_ulong = 0xC02C_6938; // _IOWR('i', 56, struct ifmediareq)
+    const IFM_NMASK: libc::c_int = 0xe0;
+    const IFM_IEEE80211: libc::c_int = 0x80;
+    const _: () = assert!(std::mem::size_of::<MediaReq>() == 44);
+    if ifname.is_empty() || ifname.len() >= 16 {
+        return false;
+    }
+    // SAFETY: plain socket(2); the descriptor is owned below.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+    if fd < 0 {
+        return false;
+    }
+    // SAFETY: a fresh descriptor nobody else has.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut r = MediaReq {
+        name: [0; 16],
+        current: 0,
+        mask: 0,
+        status: 0,
+        active: 0,
+        count: 0,
+        list: std::ptr::null_mut(),
+    };
+    for (d, b) in r.name.iter_mut().zip(ifname.bytes()) {
+        *d = b as libc::c_char;
+    }
+    // SAFETY: `r` is a valid request; with no list the kernel writes only
+    // to the struct itself.
+    let rc = unsafe { libc::ioctl(fd.as_raw_fd(), SIOCGIFMEDIA, &mut r) };
+    rc == 0 && r.current & IFM_NMASK == IFM_IEEE80211
+}
+
 fn link_kind(ifname: &str) -> LinkKind {
+    #[cfg(target_os = "macos")]
+    if is_wifi(ifname) {
+        return LinkKind::Wireless;
+    }
     let base = std::path::Path::new("/sys/class/net").join(ifname);
     if base.join("wireless").exists() || base.join("phy80211").exists() {
         return LinkKind::Wireless;
@@ -96,6 +147,15 @@ fn link_kind(ifname: &str) -> LinkKind {
         "lxc",
         "cni",
         "flannel",
+        // macOS: VPN tunnels, bridges and links to virtual machines, AirDrop.
+        "utun",
+        "ipsec",
+        "ppp",
+        "bridge",
+        "vmenet",
+        "feth",
+        "awdl",
+        "llw",
     ]
     .iter()
     .any(|p| ifname.starts_with(p));
@@ -227,6 +287,27 @@ pub fn network_name(interface: &str, taken: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The system's own list says which ports are Wi-Fi.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn wifi_is_told_from_wired_as_the_system_does() {
+        let out = std::process::Command::new("/usr/sbin/networksetup")
+            .arg("-listallhardwareports")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.lines().collect();
+        for w in lines.windows(2) {
+            let (Some(port), Some(dev)) = (
+                w[0].strip_prefix("Hardware Port: "),
+                w[1].strip_prefix("Device: "),
+            ) else {
+                continue;
+            };
+            assert_eq!(is_wifi(dev), port == "Wi-Fi", "{port} {dev}");
+        }
+    }
 
     #[test]
     fn classification_uses_the_daemon_scan_rules() {

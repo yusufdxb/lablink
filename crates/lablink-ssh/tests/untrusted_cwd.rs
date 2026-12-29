@@ -4,19 +4,19 @@
 //! find it either. One test per file: it changes this process's cwd and PATH.
 
 use lablink_ssh::{run_captured, KeyProof, OutputMode, Target};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
 fn plant(dir: &Path, name: &str) {
     let p = dir.join(name);
     let marker = dir.join(format!("ran-{name}"));
-    std::fs::write(
+
+    lablink_core::program::write_executable(
         &p,
         format!("#!/bin/sh\ntouch '{}'\necho PLANTED\n", marker.display()),
+        0o755,
     )
     .unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]

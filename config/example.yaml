@@ -18,6 +18,16 @@ daemon:
   history_retention: 10000     # state transitions kept in the local cache
   mdns: true
 
+# Tailscale networks whose machines LabLink tracks by itself
+# (docs/TAILNETS.md). Needs a build that knows this key.
+# tailnets:
+# - id: personal            # the system tailscaled
+#   name: Personal
+# - id: lab2                # a second tailscaled with its own socket
+#   name: Lab Two
+#   socket: /run/tailscale-lab2/tailscaled.sock
+#   usernames: [labuser]
+
 # A site is a place you work at. LabLink detects which one you are at
 # (`lablink site`), checks only that site's devices, and never reports the
 # devices of a site you are not at (AWAY) as failed. Device names only need

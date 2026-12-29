@@ -328,6 +328,12 @@ fn new_mac_at_the_address_is_not_shown_verified_until_proven() {
         h.mac = Some("02:4c:4c:00:00:99".into());
         h.keys = vec![];
     });
+    // This daemon has no network change events: only a look at the neighbor
+    // table shows the new address. The one at startup may be over already.
+    let _: DiscoverReport = d
+        .client()
+        .call_typed(&Request::Discover { scan_cidr: None })
+        .unwrap();
     wait_for(&d, "jetson-a", 20, "not verified", |s| {
         s.identity != IdentityState::Verified
     });
@@ -685,7 +691,7 @@ fn no_runaway_task_creation() {
     );
     // During scans: bounded by scan_concurrency (32) + baseline, never by range size.
     assert!(peak <= m0.tokio_alive_tasks + 40, "peak {peak}");
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         assert!(
             m1.open_fds.unwrap() <= m0.open_fds.unwrap() + 4,
             "fds {:?} -> {:?}",

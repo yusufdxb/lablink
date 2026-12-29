@@ -7,7 +7,6 @@ use lablink_core::exit;
 use lablink_daemon::testing::{fake_key, fast_config, FakeHost, FakeNet, TestDaemon};
 use serde_json::Value;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -63,6 +62,13 @@ impl Home {
         child.wait_with_output().unwrap()
     }
 }
+
+/// How a person restarts the daemon here.
+const RESTART: &str = if cfg!(target_os = "macos") {
+    "lablink install-service"
+} else {
+    "systemctl --user restart lablinkd"
+};
 
 fn code(o: &Output) -> i32 {
     o.status.code().unwrap_or(-1)
@@ -289,7 +295,7 @@ fn daemon_commands_warn_when_the_running_daemon_is_an_older_build() {
     server.join().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("running lablinkd is 0.3.0"), "{err}");
-    assert!(err.contains("systemctl --user restart lablinkd"), "{err}");
+    assert!(err.contains(RESTART), "{err}");
     // The warning never lands on stdout, which carries the JSON.
     assert!(!String::from_utf8_lossy(&out.stdout).contains("WARNING"));
 }
@@ -315,10 +321,7 @@ fn old_daemon_refuses(args: &[&str]) {
     assert_eq!(out.status.code(), Some(7), "{args:?}: {err}");
     assert!(err.contains("running lablinkd is 0.3.0"), "{args:?}: {err}");
     assert!(err.contains("refused"), "{args:?}: {err}");
-    assert!(
-        err.contains("systemctl --user restart lablinkd"),
-        "{args:?}: {err}"
-    );
+    assert!(err.contains(RESTART), "{args:?}: {err}");
 }
 
 #[test]
@@ -523,14 +526,11 @@ fn copy_id_goes_through_the_pinned_identity_only() {
     let bin = h.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let rec = h.path().join("copy-id-args");
-    std::fs::write(
-        bin.join("ssh-copy-id"),
+
+    lablink_core::program::write_executable(
+        &bin.join("ssh-copy-id"),
         format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", rec.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        bin.join("ssh-copy-id"),
-        std::fs::Permissions::from_mode(0o755),
+        0o755,
     )
     .unwrap();
     std::fs::create_dir(h.path().join(".ssh")).unwrap();

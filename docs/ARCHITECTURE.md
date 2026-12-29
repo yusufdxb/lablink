@@ -31,6 +31,7 @@ open items are listed at the end.
 | `lablink-daemon` | lib + `lablinkd` | Registry, per-device monitors, discovery coordinator, persistence, IPC server, metrics, service-check extension point, test harness (`testing`). | rusqlite (bundled SQLite), tokio, tracing |
 | `lablink-doctor` | lib | Read-only health checks: plans checks per device (config `checks:`, else the device profile), runs one batch SSH session per device through the same resolve and pinned-identity path as `exec`, renders human and JSON reports. | lablink-ssh |
 | `lablink-setup` | lib | Actions shared by the CLI and GUI that are not daemon requests: first-run `init`, site creation, systemd user-service control, completion install, local network detection (`getifaddrs`, read-only), validated atomic config writes with backups, export/import, redacted support bundles. No probing. | libc, tempfile |
+| `lablink-ros` | lib | ROS Connect: inspection scripts, network and delivery probes, diagnosis, planning, the transactional repair engine and connection profiles. Used by the CLI, the app and the daemon; needs no ROS. See [ROS Connect](#ros-connect). | lablink-doctor, lablink-ssh |
 | `lablink-cli` | `lablink` | Client commands, prompts, human and JSON output, `ssh`/`exec`/`scp`/`copy-id` via OpenSSH. No async runtime. | clap |
 | `lablink-gui` | `lablink-gui` | Native egui client of the daemon API and `lablink-setup`: setup wizard, site selector and views, device lifecycle, Health, Sites and Settings tabs. No networking logic of its own. | eframe |
 
@@ -82,6 +83,7 @@ All long-lived tasks are spawned on one `TaskTracker` and observe one
 | Device monitor | 1 per tracked device (idle while its site is AWAY or monitoring is off) | its timer, or a wake event |
 | Discovery coordinator | 1 | request, network change, startup, optional `scan_interval_s` |
 | Persistence | 1 | a dirty notification, then a debounce timer |
+| ROS connection watcher | 1 | 60 s without a monitored ROS connection, else 10 s; local network change |
 | rtnetlink monitor | 1 | kernel multicast message |
 | Network-change debouncer | 1 | link/address event (2 s debounce) |
 | mDNS consumer + browse tasks | 1 + one per service type | mDNS event |
@@ -340,6 +342,8 @@ ssh -o HostName=<current ip> -o Port=<port>
 | `known_hosts` | Pinned keys as `lablink.<site>.<name> <type> <key>`, rewritten atomically (0600) whenever pins change and always before an ssh invocation that uses it. |
 | `lablinkd.lock` | `flock` to prevent two daemons sharing a state directory. |
 
+| `ros/` | ROS connection profiles and environments, only when you made one (see [ROS Connect](#ros-connect)). |
+
 Writes are batched: state transitions and identity changes are flushed within
 about 1 s, everything else after `persist_interval_s` (30 s); a device that is
 merely still online updates `last_seen` on disk at most every 5 minutes. A
@@ -401,6 +405,42 @@ stays a general network/SSH device manager.
   buttons. It is derived only from daemon state.
 - A login check that fails with a changed host key sets `identity_recheck`,
   so the next round scans the key and reports MISMATCH at once.
+
+## ROS Connect
+
+User documentation: [ROS.md](ROS.md). `lablink-ros` is synchronous and has
+one entry point per action (`engine::Engine`: `check`, `connect`, `recover`,
+`disconnect`), called by the CLI, by a worker thread of the app and by one
+daemon task.
+
+| Module | Role | Touches |
+|---|---|---|
+| `inspect`, `script`, `env`, `dds` | Fingerprint of one machine from a fixed script | reads files and `/proc` |
+| `probe` (`py/*.py`) | UDP test and ROS delivery test, both ends at once | its own ports and topics |
+| `diagnose` | facts to causes and checks | nothing (pure) |
+| `plan` | causes to ordered candidates, permissions, reversible actions | nothing (pure) |
+| `spec` | one environment as data; renders `env.sh`, DDS settings and container arguments | nothing (pure) |
+| `engine` | try, verify, commit or roll back | through the `Remote` trait and `store` |
+| `store` | `<state dir>/ros/<site>+<device>/`: `profile.json`, `env.sh`, a lock per connection | its directory |
+| `monitor` | when the daemon looks again | nothing (pure) |
+
+Decisions:
+
+- **Adapt this computer, not the robot.** Running nodes cannot be
+  reconfigured without a restart, which LabLink must not do. A robot whose
+  own settings keep it unreachable ends in ACTION REQUIRED, with an
+  environment that a probe has tested.
+- **Only delivery proves a connection.** `engine::judge` is the one function
+  that returns a working state, and it needs a `Delivery` with messages both
+  ways and, for the same distribution, the robot's nodes in sight.
+- **The probes are Python sent over SSH** (standard library, and `rclpy`
+  from the robot's own ROS), so nothing is installed and one process per end
+  replaces several slow `ros2` calls.
+- **System packages are never installed**, since that cannot be rolled back
+  reliably. The container covers missing middleware instead.
+- **The daemon runs checks on a plain thread**, one at a time, calling itself
+  over its own socket for `resolve`: the same identity gate as every client,
+  and a stop never waits for a check.
 
 ## Setup, settings and packaging
 

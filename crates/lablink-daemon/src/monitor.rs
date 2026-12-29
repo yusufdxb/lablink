@@ -625,7 +625,7 @@ mod tests {
     /// $PATH that lacks it: open, refused and silent ports are still told apart.
     #[test]
     fn via_command_works_on_a_gateway_without_timeout() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
         for tool in ["ping", "sed", "head", "sleep", "bash"] {
             let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
@@ -653,8 +653,9 @@ mod tests {
         // A connection attempt that never answers: stopped after 3 s.
         let bash = dir.path().join("bash");
         std::fs::remove_file(&bash).unwrap();
-        std::fs::write(&bash, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        lablink_core::program::write_executable(&bash, "#!/bin/sh\nexec sleep 30\n", 0o755)
+            .unwrap();
         let start = std::time::Instant::now();
         assert_eq!(probe(1), Some(124));
         assert!(start.elapsed() < Duration::from_secs(10));

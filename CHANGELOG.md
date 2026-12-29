@@ -6,8 +6,107 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.6]
+
+The first release after 0.4.4. It includes 0.4.5.
+
+### Added
+
+- **macOS on Apple silicon, as an unsigned preview:** `LabLink.app` in a disk image with the desktop
+  app, the command and the daemon, a launch agent, a native menu bar, terminals
+  and panels, live network changes and wake from sleep
+  ([docs/MACOS.md](docs/MACOS.md)). A 0.3 Mac configuration is used unchanged.
+- **ROS Connect on macOS:** LabLink installs ROS 2 Humble or Jazzy from pinned
+  packages into a folder of its own, natively and without an administrator, and
+  repairs and removes it: `lablink ros env`, and *ROS 2 on this Mac* in the app
+  ([docs/MACOS_ROS.md](docs/MACOS_ROS.md)).
+- Configuration: `remote.tailscale` and `identity_file` of the 0.3 macOS line.
+- App: the computers of your Tailscale networks are devices like any other, on
+  the Devices, Files, Health and ROS Connect pages, wherever you are. Before,
+  only the command line had them, and away from your sites the app was empty.
+  Offline ones are listed as such and never as failures. SSH login can be set
+  up for them in the app too.
+- App: "Use my Tailscale network", under Sites and in the first setup.
+- App: a device with SSH on a port other than 22 can be added, and the port
+  changed later under Settings, Devices.
+- A device of a site you are not at is used through the system's tailnet if
+  its `expected_ips` has its address there: only at that address, and only with
+  its pinned host key. `tailnet` in the JSON of a device.
+
+### Changed
+
+- Devices with `remote` are listed and usable while their site is away.
+
+### Fixed
+
+- App, Files: a finished upload left a hidden second name of the file
+  (`.lablink-transfer-*`), which kept its space in use after the file was
+  deleted, and an interrupted one left its partial file. Neither stays now.
+  Those of older versions are not touched; see [docs/FILES.md](docs/FILES.md).
+- App, Health: checks that were skipped or could not run were counted as
+  passed. Passed, warnings, failed, skipped and not checked are counted
+  separately. `not_checked` in the JSON of `lablink doctor`.
+- App: setting up SSH login could fail with "Text file busy" when LabLink
+  started another program in the same moment.
+- macOS app: Wi-Fi was called wired, "Use my Tailscale network" was missing, and
+  SSH setup refused the machines of a tailnet: the Tailscale command is inside
+  its app there.
+- ROS Connect on macOS: when macOS keeps LabLink off the local network, that is
+  the reason given, with the setting to change; before, it was something else.
+  "No ROS 2 installation" is no longer the reason right after installing it.
+- App, ROS Connect: a robot that needed both a download and a relay asked for
+  the one and the other in turn, without end.
+- ROS Connect on macOS: where the robot's packets do not arrive, a Linux
+  firewall rule was offered, which a Mac cannot use. The relay is offered now.
+- ROS Connect took a shell whose text mentions `--ros-args` for a ROS node and
+  could follow its environment instead of the real node's.
+- A new MAC address at a verified address was ignored while an identity check
+  was already due.
+- App, ROS Connect: the controls below the status no longer move when a
+  connect ends. Messages and topics have a place of their own.
+- App, Files: the rows moved down by one while a folder was read again, which
+  happens by itself after every transfer, so a click could select the
+  neighboring file. They stay in place now, and what is selected meanwhile
+  stays selected.
+- ROS Connect: replacing a relay (after a connect with other topics) is no
+  longer shown as "Robot unreachable".
+- Files over a distance: a transfer had one block under way at a time, so a
+  round trip of 40 ms limited it to 0.8 MB/s. Up to 64 are under way now, fewer
+  while answers are slow. Every check of the content stays as it was.
+- ROS Connect: a robot program that runs without multicast, as with the
+  settings LabLink itself gives for a robot behind a tailnet, was not taken for
+  a ROS node unless it was started with `--ros-args`. LabLink then tested other
+  settings than the robot's, and no direct connection was found.
+- ROS Connect: where this computer has neither the robot's ROS distribution nor
+  a container program, a relay was recommended as "works here", and choosing it
+  gave an unrelated reason. LabLink says now what is missing.
+- App, Health: a device without a type gets the checks of a computer (disk,
+  temperature), not only of its SSH login. `lablink doctor` is unchanged.
+
+## 0.4.5
+
+Not released on its own; part of 0.4.6.
+
 ### Security
 
+- ROS Connect: a limit on commands is no longer lost with a change of the
+  transport. Topics named with `--send` limit what this computer may send to
+  the robot, and only a relay can keep that. While any are named, native DDS is
+  not used, in no mode and by nobody: `auto` takes a permitted relay or
+  connects nothing and says why, `--mode dds` and `direct` are refused until
+  the limit is given up (`--send none`), and `ros rollback` does not lead back
+  to DDS. A stored direct connection with named topics is not used until you
+  connect again. The daemon never replaces a relay with DDS by itself, now also
+  for a connection without a mode. The app does so only after a dialog
+  that says what it means. `ros status` and the app say for every
+  connection whether commands are limited (`transport.commands` in JSON).
+- ROS relay: with a Jazzy or Lyrical robot, another computer on the network
+  could publish on the topics permitted with `--send`, and read the robot's,
+  without a key. The local end relied on ROS's "localhost" setting, which from
+  Jazzy on does not close anything. It is now bound to shared memory and the
+  loopback address, and every connection has ROS security keys that only this
+  account can read. An existing relay connection has to be made again
+  (`lablink ros connect`).
 - Fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659
   (serde_json): serde_json 1.0.154 to 1.0.157. LabLink did not reach the
   affected code: it does not enable serde_json's `raw_value` feature and has
@@ -15,7 +114,84 @@ All notable changes are listed here. The format follows
 - Replaces the yanked serde 1.0.229 and pin-project-lite 0.2.17 with 1.0.230
   and 0.2.19.
 
+### Changed
+
+- The desktop app is redesigned: one near-black design system (colors, type,
+  icons and components in one place) for every page, plain words with the
+  technical details one click away, and names for every control so that screen
+  readers and the keyboard reach all of it. Device details are a page of
+  their own; the result of a discovery is on the Discover page. Shortcuts:
+  Ctrl+1 to 7 for the pages, Ctrl+R to refresh, Escape to leave a device.
+  The light appearance and following the desktop are kept.
+- ROS Connect is shown unless you turned it off. A new connection starts in
+  the `auto` mode, except where a mode was set for the device or for all of
+  them: that one is kept. The app shows the robot's topics, and has a separate
+  permission, with its own confirmation, for topics a relay may carry *to* the
+  robot (`--send`). On a direct connection, which cannot limit this, it says so
+  and offers the relay instead. The mode for all robots is in Settings.
+
+### Fixed
+
+- ROS relay with Humble: a `cryptography` or another Python package in your home
+  directory, or an active virtual or conda environment, broke ROS's security
+  tool, so that no relay started without `PYTHONNOUSERSITE=1`. LabLink's own
+  ROS tools now run on the system's Python. Your programs started with
+  `ros shell` and `ros exec` still see your packages. A failing security tool is
+  no longer reported as a missing one.
+- Removing a ROS connection while its isolated container was starting could
+  leave a directory that belonged to root, and that robot could not be
+  connected again. Docker is no longer asked to create what is missing.
+- `ros2 topic list` after connecting again could show the robot as it was, or
+  nothing: the helper of the `ros2` command line kept the old connection's keys
+  and settings. LabLink ends your helper in the connection's domain when that
+  connection changes, and after a connect starts it anew and waits until it
+  knows the robot's topics.
+
 ### Added
+
+- First-launch setup in the desktop app: find, name and verify devices, and
+  what can be done with them. It can be skipped and opened again from
+  Settings; with an existing configuration it changes nothing there.
+- The desktop app checks for updates on request, installs them in a terminal
+  and can hold the installed version (`lablink update`).
+- The desktop app can set `availability: on_demand` for configured devices.
+- Tailnets: with `tailnets:` in the config, `lablinkd` follows any number of
+  Tailscale networks at once, each through its own `tailscaled`, and tracks
+  their machines without configuration. `lablink status` lists every tailnet
+  with its machines (address, online, SSH, identity, last seen). Machines
+  with the same address or name in two networks are kept apart, and a device
+  whose own address does not answer is reached through another network when
+  the same pinned host key was proven there. Existing names, the `devices`
+  list in JSON and plain `lablink doctor` are unchanged. See
+  `docs/TAILNETS.md`.
+- ROS transports: `dds`, `direct`, `relay` or `auto`, for one connection
+  (`ros connect --mode`), a device or all of them (`ros mode`), in the command
+  line and the app. A chosen transport is kept: LabLink fails and says why
+  rather than use another one. `dds` leaves your own ROS environment alone if
+  it reaches the robot. New: `ros doctor` (native DDS on both ends, with
+  evidence, correction and what it takes), `ros connect --preview`,
+  `ros rollback`, `ros benchmark`. The doctor also names a receive buffer that
+  is too small for Cyclone DDS. Without a mode nothing changes. See
+  `docs/ROS_TRANSPORT.md`.
+- ROS Connect (`lablink ros`, and an optional ROS workspace in the app):
+  diagnoses why ROS 2 on this computer and a robot do not reach each other,
+  builds a managed environment that does (isolated in a container when the
+  distributions differ), verifies it with messages in both directions and
+  rolls back what does not work. The daemon re-verifies and repairs stored
+  connections. When only SSH gets through, a relay can carry topics through
+  the pinned session, with a permission that ends. Optional: LabLink still
+  needs no ROS, and nothing runs until you connect a robot. For weak links the
+  relay can limit topic rates (`--rate`) and add JPEG for cameras (`--jpeg`),
+  and says when the link is full. What was tested
+  on real machines and what only in simulation:
+  [docs/ROS.md](docs/ROS.md#evidence). `--allow cross-distro` never uses Fast
+  DDS from ROS 2 Lyrical with a Humble or Jazzy robot on Cyclone DDS: that
+  combination crashes the robot's programs.
+  The relay accounts for every message by the publishers' own sequence
+  numbers, tells confirmed from unknown delivery, and says "none lost" only
+  when it knows ([docs/ROS.md](docs/ROS.md#is-every-message-accounted-for)).
+- The systemd unit allows 256 tasks (was 64), for the short-lived processes
+  of a ROS check.
 
 - `lablink version --require RANGE` (e.g. `">=0.4.3,<0.4.4"`): exit 0 when the
   installed CLI's version is in the range, exit 7 (refused by policy) when it
@@ -29,6 +205,29 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- ROS relay: the compiled program reaches the robot. It was looked for there,
+  and nothing had put it there, so the Python one ran without a word. It now
+  comes through the SSH session, checked against the checksum of the release,
+  and leaves no file. `ros status` names the program at each end and why.
+- ROS relay: large raw images were lost between the relay and programs on this
+  computer, and the compiled program did not count what the robot's own DDS
+  lost before it. The first no longer happens; the second is counted.
+- ROS relay: a relay that ends gives its shared memory back, also when it was
+  killed; whoever subscribes later gets the current latched message, not the
+  one kept from before; the last message of a node that ends still arrives.
+- `ros disconnect`, `ros policy --allow none` and `ros mode` return only when
+  the relay has ended. Commands could still reach the robot for a moment.
+- `ros connect --mode auto --allow relay` gave up when only the exchange of
+  messages showed that the robot's own nodes cannot be reached (a GO2's
+  Jetson). It takes the relay, and tests no setting twice.
+- ROS relay: a message without any content from the other end no longer ends
+  the relay on this computer (Cyclone DDS crashed). It is dropped and counted.
+- No false host key mismatch when the SSH server is busy: `sshd` closes
+  connections when many clients connect at once, and a key scan it cut short
+  could look like another machine to a pin given as a bare fingerprint. Such
+  a scan is repeated; what stays incomplete is still refused.
+- `lablink ssh --ssh-opt` refuses `-S` (another master connection would skip
+  the host key check) and an option cluster that ends without its value.
 - Bash completion works with bash 3.2 (the macOS system bash): it used
   `mapfile` and `complete -o nosort`, which bash 3.2 does not have, so nothing
   was completed ([#69](https://github.com/yusufdxb/lablink/issues/69)).
@@ -499,7 +698,8 @@ Earlier in the 0.3.0 cycle:
 - LabLink no longer starts, restarts or stops a systemd user service whose
   manager runs with a different home or config directory.
 
-[Unreleased]: https://github.com/yusufdxb/lablink/compare/v0.4.4...main
+[Unreleased]: https://github.com/yusufdxb/lablink/compare/v0.4.6...main
+[0.4.6]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.6
 [0.4.4]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.4
 [0.4.3]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.3
 [0.4.2]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.2

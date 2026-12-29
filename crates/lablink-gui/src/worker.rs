@@ -121,9 +121,77 @@ pub enum Cmd {
         scope: String,
         devices: Vec<String>,
     },
+    /// ROS workspace; reports progress while it runs.
+    Ros(crate::ros::Cmd),
+    /// `lablink update --check`: only reads the latest version number.
+    UpdateCheck,
+    /// `lablink update --hold` or `--unhold`, then the check again.
+    UpdateHold(bool),
+}
+
+/// What `lablink update --check` said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateReport {
+    pub available: bool,
+    /// Updates are held on this machine.
+    pub held: bool,
+    pub text: String,
+}
+
+/// Read the answer of `lablink update --check` (exit 0: up to date, 10: a
+/// newer release exists).
+fn parse_update(exit: Option<i32>, out: &str, err: &str) -> Result<UpdateReport, String> {
+    let available = match exit {
+        Some(0) => false,
+        Some(lablink_core::exit::STATUS_YELLOW) => true,
+        _ => {
+            return Err(format!(
+            "LabLink could not look for updates. Check your internet connection and try again.{}{}",
+            crate::view::DETAILS,
+            err.trim()
+        ))
+        }
+    };
+    let (notes, lines): (Vec<&str>, Vec<&str>) = out
+        .lines()
+        .partition(|l| l.starts_with("Note: updates are held"));
+    Ok(UpdateReport {
+        available,
+        held: !notes.is_empty(),
+        text: lines.join(" ").trim().to_string(),
+    })
+}
+
+fn run_update(args: &[&str]) -> Result<lablink_ssh::ExecOutput, String> {
+    let bin = crate::term::lablink_binary().map_err(|e| {
+        format!(
+            "The lablink program was not found.{}{e}",
+            crate::view::DETAILS
+        )
+    })?;
+    let mut all = vec!["update".to_string()];
+    all.extend(args.iter().map(|a| a.to_string()));
+    run_captured(
+        &bin.to_string_lossy(),
+        &all,
+        Duration::from_secs(150),
+        OutputMode::Capture,
+        true,
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn update_check() -> Result<UpdateReport, String> {
+    let o = run_update(&["--check"])?;
+    parse_update(
+        o.exit_code,
+        &String::from_utf8_lossy(&o.stdout),
+        &String::from_utf8_lossy(&o.stderr),
+    )
 }
 
 pub enum Event {
+    Ros(crate::ros::Event),
     Poll {
         status: Result<StatusReport, Fail>,
         version: Option<String>,
@@ -152,6 +220,7 @@ pub enum Event {
     TestSsh(String, Result<RunResult, Fail>),
     /// `(device, summary or error)`.
     Removed(String, Result<String, String>),
+    Update(Result<UpdateReport, String>),
 }
 
 /// Handle held by the UI.
@@ -192,6 +261,10 @@ impl Worker {
             for cmd in cmd_rx {
                 let (ev_tx, ctx, socket) = (ev_tx.clone(), ctx.clone(), socket.clone());
                 std::thread::spawn(move || {
+                    let cmd = match cmd {
+                        Cmd::Ros(c) => return ros(&socket, c, &ev_tx, &ctx),
+                        c => c,
+                    };
                     let _ = ev_tx.send(execute(&socket, cmd));
                     ctx.request_repaint();
                 });
@@ -276,15 +349,33 @@ fn refused_event(cmd: Cmd, why: String) -> Event {
     }
 }
 
+/// ROS actions send several events. Like every action that starts SSH, they
+/// are refused against another daemon build; reading profiles is not.
+fn ros(socket: &std::path::Path, cmd: crate::ros::Cmd, tx: &Sender<Event>, ctx: &egui::Context) {
+    let send = |e| {
+        let _ = tx.send(Event::Ros(e));
+        ctx.request_repaint();
+    };
+    use crate::ros::Cmd as C;
+    if !matches!(cmd, C::Load | C::Envs | C::Env(..) | C::UseEnv(_)) {
+        if let Some(why) = build_refusal(socket) {
+            return send(crate::ros::Event::Done(Err(why)));
+        }
+    }
+    crate::ros::execute(socket, cmd, &send);
+}
+
+fn build_refusal(socket: &std::path::Path) -> Option<String> {
+    Client::new(socket)
+        .with_timeout(Duration::from_secs(1))
+        .call(&Request::Ping)
+        .ok()
+        .and_then(|v| lablink_core::daemon_build_refusal(&v))
+}
+
 fn execute(socket: &PathBuf, cmd: Cmd) -> Event {
     if needs_current_daemon(&cmd) {
-        let ping = Client::new(socket)
-            .with_timeout(Duration::from_secs(1))
-            .call(&Request::Ping);
-        if let Some(why) = ping
-            .ok()
-            .and_then(|v| lablink_core::daemon_build_refusal(&v))
-        {
+        if let Some(why) = build_refusal(socket) {
             return refused_event(cmd, why);
         }
     }
@@ -294,6 +385,23 @@ fn execute(socket: &PathBuf, cmd: Cmd) -> Event {
 fn execute_inner(socket: &PathBuf, cmd: Cmd) -> Event {
     let client = Client::new(socket);
     match cmd {
+        Cmd::Ros(_) => unreachable!("handled by `ros`"),
+        Cmd::UpdateCheck => Event::Update(update_check()),
+        Cmd::UpdateHold(on) => {
+            let args: &[&str] = if on {
+                &["--hold", "--reason", "set in the LabLink app"]
+            } else {
+                &["--unhold"]
+            };
+            let r = run_update(args).and_then(|o| {
+                if o.exit_code == Some(0) {
+                    update_check()
+                } else {
+                    Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+                }
+            });
+            Event::Update(r)
+        }
         Cmd::Inspect(d) => {
             let r = client
                 .call_typed::<DeviceDetail>(&Request::Inspect { device: d.clone() })
@@ -491,6 +599,7 @@ fn run_doctor(client: &Client, devices: Vec<String>) -> Result<Box<lablink_docto
         all: false,
         availability,
         expect: Vec::new(),
+        untyped: Some(lablink_core::profile::Profile::GenericLinux),
     };
     lablink_doctor::run(client, &checks, &opts)
         .map(Box::new)
@@ -718,7 +827,35 @@ mod tests {
             "{}",
             f.message
         );
-        assert!(f.message.contains("systemctl --user restart lablinkd"));
+        assert!(f.message.contains(if cfg!(target_os = "macos") {
+            "lablink install-service"
+        } else {
+            "systemctl --user restart lablinkd"
+        }));
         assert!(!f.unavailable);
+    }
+
+    #[test]
+    fn update_answers_are_read_and_never_guessed() {
+        let up = parse_update(
+            Some(0),
+            "LabLink 0.4.4 is up to date (latest release: 0.4.4).\n",
+            "",
+        )
+        .unwrap();
+        assert!(!up.available && !up.held && up.text.contains("up to date"));
+        let new = parse_update(
+            Some(10),
+            "Note: updates are held on this machine at 0.4.4 (`lablink update` refuses until `--unhold`).\nLabLink 0.4.5 is available (this is 0.4.4).\n",
+            "",
+        )
+        .unwrap();
+        assert!(new.available && new.held);
+        assert!(new.text.starts_with("LabLink 0.4.5"));
+        for exit in [Some(1), Some(2), None] {
+            assert!(parse_update(exit, "", "no network")
+                .unwrap_err()
+                .contains("no network"));
+        }
     }
 }

@@ -249,6 +249,10 @@ pub struct DeviceStatus {
     /// Gateway device used to reach this one, when not directly attached.
     #[serde(default)]
     pub via: Option<String>,
+    /// The Tailscale network the device is a machine of. It can be used
+    /// through it from anywhere, also while its site is AWAY.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<TailnetRoute>,
     pub monitoring: bool,
     pub reasons: Vec<String>,
     #[serde(default)]
@@ -259,6 +263,25 @@ pub struct DeviceStatus {
     /// What the device supports (`network`, `ssh`, `gpu`, ...).
     #[serde(default)]
     pub capabilities: Vec<crate::profile::Capability>,
+}
+
+impl DeviceStatus {
+    /// LabLink works with the device from here: its site is not AWAY, or it
+    /// is reached (or was, until a problem) another way, over a tailnet.
+    pub fn in_reach(&self) -> bool {
+        self.site_state != crate::site::SiteState::Away
+            || self.color != Color::Gray
+            || self.tailnet.as_ref().is_some_and(|t| t.online)
+    }
+}
+
+/// A device's place in a Tailscale network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetRoute {
+    /// Display name of the tailnet.
+    pub name: String,
+    /// The device is connected to it now, as far as Tailscale knows.
+    pub online: bool,
 }
 
 /// `lablink status` payload.
@@ -274,6 +297,73 @@ pub struct StatusReport {
     /// asked for with `--all` or `--site`).
     #[serde(default)]
     pub sites: Vec<crate::site::SiteStatus>,
+    /// Every configured tailnet with all its machines (only when the whole
+    /// status was asked for). `devices` never lists these machines, except
+    /// those that are configured devices too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tailnets: Vec<TailnetStatus>,
+}
+
+/// Whether LabLink can use a tailnet right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TailnetState {
+    /// Not asked yet since the daemon started.
+    #[default]
+    Unknown,
+    Connected,
+    /// `tailscaled` runs but this computer is logged out or stopped there.
+    LoggedOut,
+    /// `tailscaled` does not answer.
+    Unavailable,
+}
+
+impl TailnetState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TailnetState::Unknown => "NOT CHECKED YET",
+            TailnetState::Connected => "CONNECTED",
+            TailnetState::LoggedOut => "LOGGED OUT",
+            TailnetState::Unavailable => "UNAVAILABLE",
+        }
+    }
+}
+
+/// One tailnet in `lablink status`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TailnetStatus {
+    pub id: String,
+    pub name: String,
+    pub state: TailnetState,
+    /// Why it is not connected.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// This computer's name and address there.
+    #[serde(default)]
+    pub self_name: Option<String>,
+    #[serde(default)]
+    pub self_ip: Option<String>,
+    pub peers: Vec<TailnetPeer>,
+}
+
+/// One machine of a tailnet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TailnetPeer {
+    pub name: String,
+    pub hostname: String,
+    pub os: String,
+    pub ip: String,
+    /// `None` while the tailnet itself is not connected.
+    pub online: Option<bool>,
+    /// Milliseconds since it was last seen; 0 while online.
+    pub last_seen_ms: Option<u64>,
+    /// What to call it on the command line; `None` for machines that are
+    /// only listed (phones).
+    #[serde(default)]
+    pub device: Option<String>,
+    /// LabLink's own checks of that device.
+    #[serde(default)]
+    pub status: Option<DeviceStatus>,
 }
 
 /// Identifies the daemon that produced a report.
@@ -434,6 +524,13 @@ pub struct ResolveResult {
     /// that connects through the gateway with its own pinned identity.
     #[serde(default)]
     pub proxy_command: Option<String>,
+    /// The tailnet this route uses, when it is not a direct one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_path: Option<String>,
+    /// The device asked for, when its own address does not answer and this is
+    /// the same machine (same pinned host key) on another network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_for: Option<String>,
 }
 
 /// `lablink trust` payload.

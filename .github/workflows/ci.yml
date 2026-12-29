@@ -78,11 +78,8 @@ jobs:
           key: msrv
       - run: cargo "+$MSRV" check --workspace --all-targets --locked
 
-  # macOS can run the CLI and daemon but has no package, installer
-  # or service management; see docs/PORTABILITY.md. This builds and tests the
-  # crates that have macOS code paths (core/paths.rs ACL check,
-  # files/fs.rs renameatx_np) and the CLI and daemon on top of them. The GUI
-  # and the Linux-only setup paths are not covered here.
+  # The whole workspace on Apple silicon. Not covered: the packaged app, ROS
+  # over a network and the Local Network permission (docs/TESTING.md).
   macos:
     timeout-minutes: 60
     runs-on: macos-15
@@ -92,10 +89,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install && rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --locked -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon --all-targets
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: >-
-          cargo test --locked --no-fail-fast
-          -p lablink-core -p lablink-ssh -p lablink-files -p lablink-cli -p lablink-daemon
+          cargo test --workspace --locked --no-fail-fast
 
   dependencies:
     timeout-minutes: 60
@@ -142,6 +138,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The ROS relays for ARM64 are compiled under emulation.
+      - run: sudo apt-get update && sudo apt-get install -y qemu-user-static
+      - run: docker run --rm --platform linux/arm64 ubuntu:22.04 uname -m
       - run: scripts/release.sh
       - name: binaries need at most glibc 2.31
         run: |
@@ -163,7 +162,9 @@ jobs:
       - name: checksums cover every artifact
         run: |
           cd dist && sha256sum -c SHA256SUMS
-          for f in *; do [ "$f" = SHA256SUMS ] || grep -q " ./$f$" SHA256SUMS || { echo "unlisted: $f"; exit 1; }; done
+          find * -type f ! -name SHA256SUMS | while read -r f; do
+            grep -qE " (\./)?$f$" SHA256SUMS || { echo "unlisted: $f"; exit 1; }
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lablink-dist
@@ -236,6 +237,9 @@ jobs:
         with:
           name: lablink-dist
           path: ${{ runner.temp }}/first-build
+      # The ROS relays for ARM64 are compiled under emulation.
+      - run: sudo apt-get update && sudo apt-get install -y qemu-user-static
+      - run: docker run --rm --platform linux/arm64 ubuntu:22.04 uname -m
       - run: scripts/release.sh
       - run: scripts/test-reproduce-check.sh
       - run: scripts/reproduce-check.sh "$RUNNER_TEMP/first-build" dist

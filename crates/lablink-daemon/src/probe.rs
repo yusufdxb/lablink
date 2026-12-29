@@ -58,6 +58,11 @@ pub trait Prober: Send + Sync + 'static {
     fn exec(&self, target: Target, command: String, timeout: Duration) -> BoxFut<'_, ExecOutcome>;
     /// Interfaces and neighbor table.
     fn net_snapshot(&self) -> BoxFut<'_, Option<Snapshot>>;
+    /// State and machines of the configured tailnet `id`.
+    fn tailnet_status(
+        &self,
+        id: &str,
+    ) -> BoxFut<'_, Result<lablink_core::tailnet::Snapshot, String>>;
 }
 
 /// The production implementation.
@@ -70,15 +75,35 @@ pub struct RealProber {
     pub ssh_slots: Arc<tokio::sync::Semaphore>,
     /// `ssh.reuse_control_master`: false forces fresh connections (ControlPath=none).
     pub reuse_control_master: bool,
+    /// Addresses of these networks are dialled through their `tailscaled`.
+    pub tailnets: crate::tailnet::Tailnets,
 }
 
 impl Prober for RealProber {
     fn tcp(&self, addr: SocketAddr, timeout: Duration) -> BoxFut<'_, TcpOutcome> {
-        Box::pin(lablink_discovery::tcp_probe(addr, timeout))
+        Box::pin(async move {
+            match self.tailnets.tcp(addr.ip(), addr.port()).await {
+                Some(r) => r,
+                None => lablink_discovery::tcp_probe(addr, timeout).await,
+            }
+        })
     }
 
     fn icmp(&self, ip: IpAddr, timeout: Duration) -> BoxFut<'_, IcmpOutcome> {
-        Box::pin(lablink_discovery::icmp_echo(ip, timeout))
+        Box::pin(async move {
+            match self.tailnets.ping(ip).await {
+                Some(r) => r,
+                None => lablink_discovery::icmp_echo(ip, timeout).await,
+            }
+        })
+    }
+
+    fn tailnet_status(
+        &self,
+        id: &str,
+    ) -> BoxFut<'_, Result<lablink_core::tailnet::Snapshot, String>> {
+        let id = id.to_string();
+        Box::pin(async move { self.tailnets.status(&id).await })
     }
 
     fn keyscan(
@@ -89,6 +114,9 @@ impl Prober for RealProber {
     ) -> BoxFut<'_, Result<Vec<HostKey>, String>> {
         Box::pin(async move {
             let _slot = self.ssh_slots.acquire().await.map_err(|e| e.to_string())?;
+            if let Some(r) = self.tailnets.keyscan(&self.keyscan_binary, ip, port).await {
+                return r;
+            }
             let bin = self.keyscan_binary.clone();
             let secs = timeout.as_secs().max(1).to_string();
             let args = vec![
@@ -100,19 +128,20 @@ impl Prober for RealProber {
                 "ed25519,ecdsa,rsa".to_string(),
                 ip.to_string(),
             ];
-            let out = tokio::task::spawn_blocking(move || {
-                lablink_ssh::run_captured(
-                    &bin,
-                    &args,
-                    timeout + Duration::from_secs(2),
-                    OutputMode::Capture,
-                    true,
-                )
+            let (out, keys) = tokio::task::spawn_blocking(move || {
+                complete_scan(|| {
+                    lablink_ssh::run_captured(
+                        &bin,
+                        &args,
+                        timeout + Duration::from_secs(2),
+                        OutputMode::Capture,
+                        true,
+                    )
+                })
             })
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("cannot run ssh-keyscan: {e}"))?;
-            let keys = lablink_ssh::parse_keyscan_output(&String::from_utf8_lossy(&out.stdout));
             if keys.is_empty() {
                 Err(if out.timed_out {
                     "ssh-keyscan timed out".into()
@@ -307,5 +336,82 @@ impl RealProber {
                 },
             }
         })
+    }
+}
+
+/// `ssh-keyscan` asks for each key type over a connection of its own, and a
+/// busy server closes some of them. The rest looks like a machine without
+/// the pinned key, so such a scan is repeated (at most twice). Keys of
+/// different scans are never mixed.
+fn complete_scan(
+    mut scan: impl FnMut() -> std::io::Result<lablink_ssh::ExecOutput>,
+) -> std::io::Result<(lablink_ssh::ExecOutput, Vec<HostKey>)> {
+    let mut best: Option<(lablink_ssh::ExecOutput, Vec<HostKey>)> = None;
+    for n in 1..=3 {
+        let out = scan()?;
+        let keys = lablink_ssh::parse_keyscan_output(&String::from_utf8_lossy(&out.stdout));
+        let err = String::from_utf8_lossy(&out.stderr);
+        let partial = !keys.is_empty()
+            && err.lines().any(|l| {
+                l.contains("Connection closed by remote host")
+                    || l.contains("Connection reset by peer")
+            });
+        if best.as_ref().is_none_or(|(_, b)| keys.len() > b.len()) {
+            best = Some((out, keys));
+        }
+        if !partial || n == 3 {
+            break;
+        }
+        std::thread::sleep(lablink_ssh::next_try(n));
+    }
+    Ok(best.expect("at least one scan"))
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    fn out(stdout: &str, stderr: &str) -> lablink_ssh::ExecOutput {
+        lablink_ssh::ExecOutput {
+            exit_code: Some(0),
+            signal: None,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            duration: Duration::ZERO,
+            timed_out: false,
+        }
+    }
+
+    #[test]
+    fn a_scan_the_server_cut_short_is_repeated_and_never_mixed() {
+        const ED: &str =
+            "h ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJjJdPZmyZPCnaXLkxqG1pqYyIYWYwLyqG3H8nD1Rr0c\n";
+        assert_eq!(lablink_ssh::parse_keyscan_output(ED).len(), 1);
+        let closed = "10.0.0.1: Connection closed by remote host\n";
+        let mut n = 0;
+        let r = complete_scan(|| {
+            n += 1;
+            Ok(if n == 1 { out(ED, closed) } else { out(ED, "") })
+        });
+        assert_eq!((r.unwrap().1.len(), n), (1, 2));
+        // A complete scan, or a machine that closes everything: once.
+        for (o, e) in [(ED, ""), ("", closed)] {
+            let mut n = 0;
+            complete_scan(|| {
+                n += 1;
+                Ok(out(o, e))
+            })
+            .unwrap();
+            assert_eq!(n, 1);
+        }
+        let mut n = 0;
+        complete_scan(|| {
+            n += 1;
+            Ok(out(ED, closed))
+        })
+        .unwrap();
+        assert_eq!(n, 3, "bounded");
     }
 }

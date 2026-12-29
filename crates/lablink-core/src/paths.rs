@@ -452,6 +452,44 @@ pub fn writable_by_others(path: &Path) -> Option<String> {
 /// replacing the next. A path that does not exist, or that cannot be
 /// resolved to a file (such as `/dev/stdin` on a pipe), is refused.
 pub fn trusted_metadata(path: &Path) -> Result<std::fs::Metadata, String> {
+    walk_trusted(path, false)
+}
+
+/// [`trusted_metadata`] for a program LabLink is about to run. It accepts one
+/// more thing, on macOS only: programs inside an app bundle in
+/// `/Applications`, although the group `admin` may write that directory.
+///
+/// macOS creates `/Applications` as root:admin 0775 and installs apps there,
+/// so without this no installed app could ever be used. It gives nobody new
+/// power: the members of `admin` are the administrators, who can become root
+/// (`sudo`) and replace any program, including the ones in /usr/bin that
+/// pass this check. Everything else still has to hold: the directory must be
+/// exactly that one, owned by root, not writable by everyone and without an
+/// ACL that lets others change it, and the bundle and everything below it
+/// must belong to this user or root and be writable by no group and nobody
+/// else. Files that are not run, such as the configuration, are not covered.
+pub fn trusted_program(path: &Path) -> Result<std::fs::Metadata, String> {
+    walk_trusted(path, cfg!(target_os = "macos"))
+}
+
+/// The group `admin` of every macOS installation.
+const MACOS_ADMIN_GID: u32 = 80;
+
+/// `m` is the state in which macOS ships `/Applications`, and `next`, the
+/// next step of the walk, is an app bundle in it. The caller has checked the
+/// owner and the permissions for everyone.
+fn is_macos_applications(p: &Path, uid: u32, gid: u32, next: Option<&std::ffi::OsStr>) -> bool {
+    p == Path::new("/Applications")
+        && uid == 0
+        && gid == MACOS_ADMIN_GID
+        && next.is_some_and(|n| Path::new(n).extension().is_some_and(|e| e == "app"))
+        && next.is_some_and(|n| {
+            // A real directory: a link in there is judged like any other.
+            std::fs::symlink_metadata(p.join(n)).is_ok_and(|m| m.is_dir())
+        })
+}
+
+fn walk_trusted(path: &Path, apps: bool) -> Result<std::fs::Metadata, String> {
     use std::os::unix::fs::MetadataExt;
     use std::path::Component;
     let me = uid();
@@ -463,7 +501,10 @@ pub fn trusted_metadata(path: &Path) -> Result<std::fs::Metadata, String> {
             format!("cannot check {}: {}: {why}", path.display(), p.display())
         }
     };
-    let judge = |p: &Path, m: &std::fs::Metadata| -> Result<(), String> {
+    let judge = |p: &Path,
+                 m: &std::fs::Metadata,
+                 next: Option<&std::ffi::OsStr>|
+     -> Result<(), String> {
         if !ours(m.uid()) {
             return Err(format!(
                 "{} belongs to another user (uid {})",
@@ -478,7 +519,10 @@ pub fn trusted_metadata(path: &Path) -> Result<std::fs::Metadata, String> {
                 p.display()
             ));
         }
-        if m.mode() & 0o020 != 0 && !sticky {
+        if m.mode() & 0o020 != 0
+            && !sticky
+            && !(apps && is_macos_applications(p, m.uid(), m.gid(), next))
+        {
             if !is_private_group(m.gid()) {
                 return Err(format!(
                     "{} is writable by group {} (chmod g-w)",
@@ -548,7 +592,7 @@ pub fn trusted_metadata(path: &Path) -> Result<std::fs::Metadata, String> {
     // above it already judged.
     let mut at = PathBuf::from("/");
     let mut meta = std::fs::symlink_metadata(&at).map_err(|e| cannot(&at, &e))?;
-    judge(&at, &meta)?;
+    judge(&at, &meta, None)?;
     let mut links = 0;
     while let Some(name) = todo.pop() {
         if !meta.is_dir() {
@@ -560,6 +604,8 @@ pub fn trusted_metadata(path: &Path) -> Result<std::fs::Metadata, String> {
         if name == ".." {
             at.pop();
             meta = std::fs::symlink_metadata(&at).map_err(|e| cannot(&at, &e))?;
+            // Judged on the way down, but maybe for another next step.
+            judge(&at, &meta, todo.last().map(|n| n.as_os_str()))?;
             continue;
         }
         let next = at.join(&name);
@@ -588,7 +634,7 @@ pub fn trusted_metadata(path: &Path) -> Result<std::fs::Metadata, String> {
             push(&mut todo, &target);
             continue;
         }
-        judge(&next, &m)?;
+        judge(&next, &m, todo.last().map(|n| n.as_os_str()))?;
         at = next;
         meta = m;
     }
@@ -693,6 +739,67 @@ mod tests {
             absolute(Some("/x/state".into())),
             Some(PathBuf::from("/x/state"))
         );
+    }
+
+    #[test]
+    fn only_app_bundles_in_the_system_applications_directory_are_excepted() {
+        let app = Some(std::ffi::OsStr::new("X.app"));
+        let dir = Path::new("/Applications");
+        // Wrong owner, group, place or entry: never.
+        assert!(!is_macos_applications(dir, 501, 80, app));
+        assert!(!is_macos_applications(dir, 0, 20, app));
+        assert!(!is_macos_applications(Path::new("/opt"), 0, 80, app));
+        assert!(!is_macos_applications(
+            &std::env::temp_dir(),
+            0,
+            80,
+            Some(std::ffi::OsStr::new("X"))
+        ));
+        assert!(!is_macos_applications(dir, 0, 80, None));
+        // Not an existing directory.
+        assert!(!is_macos_applications(
+            dir,
+            0,
+            80,
+            Some(std::ffi::OsStr::new("lablink-no-such.app"))
+        ));
+    }
+
+    /// [this Mac] Installed apps are usable as programs, and only as that.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_installed_app_is_a_trusted_program_but_not_a_trusted_file() {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata("/Applications").unwrap();
+        if (m.uid(), m.gid(), m.mode() & 0o7777) != (0, 80, 0o775) {
+            return; // this Mac's administrator changed it
+        }
+        assert!(trusted_program(Path::new("/Applications")).is_err());
+        assert!(trusted_metadata(Path::new("/Applications")).is_err());
+        assert!(trusted_program(Path::new("/Applications/Safari.app/../X")).is_err());
+        let me = uid();
+        let apps = std::fs::read_dir("/Applications").unwrap().flatten();
+        for app in apps.map(|e| e.path()) {
+            let plist = app.join("Contents/Info.plist");
+            let ok = |p: &Path| {
+                std::fs::symlink_metadata(p).is_ok_and(|m| {
+                    !m.is_symlink() && [0, me].contains(&m.uid()) && m.mode() & 0o022 == 0
+                })
+            };
+            if app.extension().is_none_or(|e| e != "app") || !plist.exists() {
+                continue;
+            }
+            assert!(trusted_metadata(&plist).is_err(), "{}", plist.display());
+            let private = [&app, &app.join("Contents"), &plist]
+                .iter()
+                .all(|p| ok(p) && acl_lets_others_write(p).is_ok_and(|w| !w));
+            assert_eq!(
+                trusted_program(&plist).is_ok(),
+                private,
+                "{}",
+                plist.display()
+            );
+        }
     }
 
     /// A supplementary group of this user that is not its private group.
