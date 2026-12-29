@@ -240,9 +240,7 @@ impl Inspection {
             .map(|d| d.unwrap_or(0))
             .collect();
         // `ros2` leaves a helper in whatever domain it was last used in.
-        let helper = |d: u32| self.daemons.iter().any(|x| x.domain.unwrap_or(0) == d);
-        let ports = self.domains.keys().copied();
-        v.extend(ports.filter(|d| !helper(*d)).collect::<Vec<_>>());
+        v.extend(beside_helpers(&self.domains, &self.daemons).keys());
         v.sort_unstable();
         v.dedup();
         v
@@ -410,10 +408,9 @@ fn facts(
     {
         // Programs that this account cannot look into, a system service or a
         // container, run in a domain its files do not name. Their ports do.
-        let helper = |d: u32| daemons.iter().any(|x| x.domain.unwrap_or(0) == d);
-        let busiest = domains
+        let others = beside_helpers(&domains, &daemons);
+        let busiest = others
             .iter()
-            .filter(|(d, _)| !helper(**d))
             .max_by_key(|(d, n)| (**n, std::cmp::Reverse(**d)));
         if let Some((d, _)) = busiest {
             effective.vars.insert("ROS_DOMAIN_ID".into(), d.to_string());
@@ -552,6 +549,20 @@ fn read_dds_files(
     }
     ins.duration_ms += started.elapsed().as_millis() as u64;
     Ok(())
+}
+
+/// Domains in which somebody listens who is not `ros2`'s own helper, which
+/// stays behind after a command. Every program has one socket on its domain's
+/// port, so more sockets than helpers are other programs.
+fn beside_helpers(domains: &BTreeMap<u32, u32>, daemons: &[Daemon]) -> BTreeMap<u32, u32> {
+    domains
+        .iter()
+        .filter_map(|(d, n)| {
+            let helpers = daemons.iter().filter(|x| x.domain.unwrap_or(0) == *d);
+            let rest = n.saturating_sub(helpers.count() as u32);
+            (rest > 0).then_some((*d, rest))
+        })
+        .collect()
 }
 
 /// `<port> <sockets>` lines to domains. A participant listens on its domain's
@@ -839,6 +850,16 @@ mod tests {
         assert_eq!(d("33400 1\n33412 1\n33413 1"), [104]);
         assert_eq!(d("33400 3"), [104]);
         assert!(d("nonsense\n7401 1\n65650 9").is_empty());
+        // `ros2`'s helper is nobody, a program beside it is somebody.
+        let helper = parse_daemons(&s(
+            "pid=5 --rmw-implementation rmw_fastrtps_cpp --ros-domain-id 5 ",
+        ));
+        let left = |n: u32| {
+            beside_helpers(&BTreeMap::from([(5, n), (7, 1)]), &helper)
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!((left(1), left(2)), (vec![7], vec![5, 7]));
     }
 
     #[test]

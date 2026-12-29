@@ -327,12 +327,10 @@ try:
                         w["error"] = "missing-type"
                         w["detail"] = str(e)[:200]
             ex.spin_once(timeout_sec=0.05)
-        if C["side"] == "robot":
-            # The other end may need this one to go on publishing nothing at
-            # all: how often a topic really speaks shows a little later.
-            more = time.monotonic() + 0.4
-            while time.monotonic() < more:
-                ex.spin_once(timeout_sec=0.05)
+        # One message may have come before the other end listened; that a topic
+        # goes on speaking takes a second one.
+        while C["side"] == "robot" and time.monotonic() < end and not any(w["received"] > 1 for w in R["live"]):
+            ex.spin_once(timeout_sec=0.05)
 
     R["stage"] = "graph"
     try:

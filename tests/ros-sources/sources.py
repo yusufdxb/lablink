@@ -196,6 +196,59 @@ def another_robot_beside(w, c):
     v = w.ros("connect", "robot", "--allow", "relay", "--domain", str(w.domain)); c.ok("chosen: connected", dom(v) == w.domain and v["state"] == "limited", short(v)); c.works(w)
 
 
+GOT = lambda w, n: "wrong" in w.on(w.rb, f"cat /tmp/{n}*.log", check=False).stdout
+
+
+def send(w, word="wrong"):
+    w.on(w.ws, f"/ll/lablink ros exec robot -- timeout 6 ros2 topic pub -r 5 /from_ws std_msgs/msg/String '{{data: {word}}}' >/dev/null 2>&1", check=False)
+
+
+@scenario()
+def commands_stay_when_the_choice_changes(w, c):
+    """Review, 1 and 3: what is permitted together with another domain never
+    reaches the robot from before; and after its robot is gone, connecting by
+    hand does not take the one that is there."""
+    other = w.domain + 100 if w.domain < 130 else w.domain - 50; dom = lambda v: (v.get("ends") or {}).get("domain")
+    w.node(D(w)); v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay"); c.ok("connected, only receiving", v["state"] == "limited", short(v))
+    # The domain that is chosen now has nobody in it, and that robot is gone before the connect ends.
+    seen = lambda: w.on(w.rb, "pgrep -af '[_]lablink_relay_' | grep -c from_ws", check=False).stdout.strip()
+    w.on(w.ws, f"/ll/lablink ros connect robot --domain {other} --send /from_ws --topic /none >/tmp/c.log 2>&1", detach=True); hits = 0
+    for _ in range(60): hits += w.domain == dom(w.ros("status", "robot")["connections"][0]) and seen() not in ("", "0") and f"ROS_DOMAIN_ID={w.domain}" in w.on(w.rb, "for p in $(pgrep -f '[_]lablink_relay_'); do tr '\\0' '\\n' < /proc/$p/environ | grep ROS_DOMAIN_ID; done", check=False).stdout; time.sleep(0.2)
+    c.ok("the robot from before is never offered the new topic", hits == 0, hits)
+    send(w); c.ok("and got nothing", not GOT(w, "robot_talker"))
+    w.ros("disconnect", "robot"); v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws", "--domain", str(w.domain)); c.ok("connected with commands", dom(v) == w.domain, short(v))
+    w.ros("connect", "robot", "--domain", "auto"); w.on(w.rb, "pkill -f __node:=robot_talker"); w.ll("ros", "policy", "robot", "--allow", "none"); time.sleep(4)
+    w.node(f"ROS_DOMAIN_ID={other}", name="other"); v = w.ros("connect", "robot", "--allow", "relay")
+    c.ok("by hand, its robot gone: not the other one", dom(v) in (None, w.domain), short(v)); send(w); c.ok("the other robot got nothing", not GOT(w, "other"))
+
+
+@scenario(robot="humble", inner="humble", host_net=False, second_net=True)
+def commands_stay_in_their_container(w, c):
+    """Review, 2: the robot runs in a container; then ROS runs on the computer, too"""
+    w.boxed(D(w)); v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws")
+    c.ok("connected to the container", v["state"] == "limited" and w.hears()[0], short(v))
+    # Only on that computer: a container on a bridge and its host hear each other otherwise, by DDS and without LabLink.
+    for i in range(2): w.node(D(w, extra="ROS_LOCALHOST_ONLY=1"), name=f"other_{i}")
+    v = w.ros("check", "robot"); c.ok("a check stays inside", v["state"] == "limited", short(v))
+    w.on(w.ws, "pkill -f '[_]lablink_relay_'", check=False); time.sleep(10); v = w.ros("connect", "robot"); c.ok("connecting again, too", v["state"] == "limited", short(v))
+    send(w); c.ok("the computer's own nodes got nothing", not GOT(w, "other")); c.ok("the container's did", "wrong" in w.on(w.box, "cat /tmp/robot_talker.log", root=True).stdout)
+    w.ros("disconnect", "robot"); v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws")
+    c.ok("both there, nothing chosen: asks", v["state"] == "action-required" and "--container" in v["summary"], short(v))
+    v = w.ros("connect", "robot", "--allow", "relay", "--container", "none"); c.ok("the computer's own can be chosen", v["state"] == "limited", short(v))
+
+
+@scenario()
+def a_left_over_helper(w, c):
+    """Review, 4: `ros2` was used once in the robot's domain; its helper stays"""
+    other = w.domain + 100 if w.domain < 130 else w.domain - 50
+    w.on(w.rb, f"exec env {D(w)} bash -c '. /opt/ros/humble/setup.bash; exec python3 /h/node.py --ros-args -r __node:=robot_talker >>/tmp/svc.log 2>&1'", root=True, detach=True)
+    w.on(w.rb, f". /opt/ros/humble/setup.bash; ROS_DOMAIN_ID={w.domain} ros2 daemon start"); w.node(f"ROS_DOMAIN_ID={other}", name="other")
+    v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws")
+    c.ok("both systems are named", v["state"] == "action-required" and str(w.domain) in v["summary"] and str(other) in v["summary"], short(v))
+    w.on(w.rb, "pkill -f '[_]_node:=robot_talker'", root=True, check=False); time.sleep(1); v = w.ros("connect", "robot", "--allow", "relay")
+    c.ok("a helper alone is no second robot", v["state"] == "limited" and (v.get("ends") or {}).get("domain") == other, short(v))
+
+
 @scenario()
 def bag(w, c):
     """S7"""

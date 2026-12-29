@@ -41,7 +41,7 @@ elsewhere() {
   for l in "$d"/lib/librmw_*_cpp.so "$d"/rmw_*/lib/librmw_*_cpp.so; do [ -e "$l" ] && echo "  rmw=$(basename "$l" .so | sed 's/^lib//')"; done
 }
 for p in /proc/[0-9]*; do
-  [ -r "$p/environ" ] && tr '\0' '\n' < "$p/environ" 2>/dev/null | sed -n 's/^AMENT_PREFIX_PATH=//p'
+  [ -O "$p/environ" ] && tr '\0' '\n' < "$p/environ" 2>/dev/null | sed -n 's/^AMENT_PREFIX_PATH=//p'
 done | sort -u | tr ':' '\n' | grep -v '^/opt/ros/' | sort -u | head -n 400 | {
   while IFS= read -r a; do [ -n "$a" ] || continue; elsewhere "$a"; elsewhere "${a%/*}"; done
   for f in "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
@@ -149,7 +149,7 @@ echo @@ll:daemon@@
 for p in /proc/[0-9]*; do
   not_ours "$p" || continue
   c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
-  case "$c" in *_ros2_daemon*) echo "pid=${p#/proc/} $(echo "$c" | grep -oE -- '--(rmw-implementation|ros-domain-id) [^ ]+' | tr '\n' ' ')";; esac
+  case "$c" in *_ros2_daemon*|*"--name ros2-daemon"*) echo "pid=${p#/proc/} $(echo "$c" | grep -oE -- '--(rmw-implementation|ros-domain-id) [^ ]+' | tr '\n' ' ')";; esac
 done
 echo @@ll:end@@
 "#;

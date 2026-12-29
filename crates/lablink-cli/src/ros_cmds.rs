@@ -134,7 +134,7 @@ pub enum RosAction {
         #[arg(long, value_parser = mode, conflicts_with = "via", value_name = "dds|direct|relay|auto")]
         mode: Option<Mode>,
         /// The ROS system in this container on the device (docker or podman; the login there
-        /// must be allowed to use it). `none`: the device's own. Stored. Needed only when
+        /// must be allowed to use it). `none`: the device's own ROS. `auto`: LabLink looks. Stored. Needed only when
         /// LabLink does not find the right one by itself.
         #[arg(long, value_name = "NAME")]
         container: Option<String>,
@@ -512,7 +512,7 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                             if !lablink_ros::script::Container::valid_name(c) {
                                 return Err(format!("'{c}' is not the name of a container"));
                             }
-                            p.source.container = Some(c.clone()).filter(|c| c != "none");
+                            p.source.container = Some(c.clone()).filter(|c| c != "auto");
                         }
                         match domain {
                             Some(Wanted::Domain(d)) => p.source.domain = Some(d),

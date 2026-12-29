@@ -186,6 +186,9 @@ pub struct Previous {
     /// Changes outside LabLink's files that were in effect then.
     #[serde(default)]
     pub changes: Vec<Action>,
+    /// The ROS system it was with.
+    #[serde(default)]
+    pub source: Chosen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -407,7 +410,17 @@ impl Profile {
             return;
         }
         let made = self.made();
+        let source = match self.left_source() {
+            true => Chosen {
+                domain: self.source_domain(),
+                container: self
+                    .source_container()
+                    .map(|c| c.unwrap_or(HOST).to_string()),
+            },
+            false => self.source.clone(),
+        };
         self.previous = Some(Box::new(Previous {
+            source,
             mode: made.mode,
             prefer_relay: made.prefer_relay,
             verified: self.verified.clone(),
@@ -435,7 +448,39 @@ impl Profile {
         }
     }
 
+    /// The container on the source it was made with; `Some(None)`: none, the
+    /// computer itself. `None`: not known (no relay).
+    pub fn source_container(&self) -> Option<Option<&str>> {
+        let v = self.verified.as_ref().filter(|v| v.spec.relay)?;
+        let r = v.robot.as_ref()?;
+        Some(r.container.as_ref().map(|c| c.name.as_str()))
+    }
+
+    /// Something may be sent to the source or called there.
+    pub fn commands(&self) -> bool {
+        !self.send.is_empty() || !self.call.is_empty()
+    }
+
+    /// The user chose another ROS system than the one this was made with.
+    pub fn left_source(&self) -> bool {
+        let domain = match (self.source.domain, self.source_domain()) {
+            (Some(a), Some(b)) => a != b,
+            _ => false,
+        };
+        let container = match (self.source.container.as_deref(), self.source_container()) {
+            (Some(HOST), Some(b)) => b.is_some(),
+            (Some(a), Some(b)) => b != Some(a),
+            _ => false,
+        };
+        domain || container
+    }
+
     pub fn relay(&self) -> Option<Plan> {
+        // What was permitted for the one that is chosen now must not go to
+        // the one before it, not even while the new one is being connected.
+        if self.commands() && self.left_source() {
+            return None;
+        }
         let v = self
             .verified
             .as_ref()
@@ -475,6 +520,9 @@ impl Profile {
             .is_some_and(|t| now.saturating_sub(t) <= FRESH_MS)
     }
 }
+
+/// [`Chosen::container`]: the computer itself, not a container.
+pub const HOST: &str = "none";
 
 /// One machine can run several ROS systems: in containers, or in domains of
 /// their own. Empty: LabLink takes the one that most of its nodes belong to.
@@ -617,7 +665,7 @@ impl Store {
         };
         let mut v: Profile = serde_json::from_str(&text)
             .map_err(|e| format!("{} is not a ROS connection profile: {e}", p.display()))?;
-        if v.schema_version != 1 {
+        if !(1..=2).contains(&v.schema_version) {
             return Err(format!(
                 "{} was written by a newer LabLink (schema {})",
                 p.display(),
@@ -683,7 +731,13 @@ impl Store {
     pub fn save(&self, p: &Profile) -> Result<(), String> {
         let d = self.dir(&p.device)?;
         make_private(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-        let text = serde_json::to_vec_pretty(p).map_err(|e| e.to_string())?;
+        // What an older LabLink would misread it must not read: it would run a
+        // container's relay on the computer itself, or take a connection that
+        // may only call one service for one without a limit.
+        let mut p = p.clone();
+        let inside = p.source.container.is_some() || matches!(p.source_container(), Some(Some(_)));
+        p.schema_version = if inside || !p.call.is_empty() { 2 } else { 1 };
+        let text = serde_json::to_vec_pretty(&p).map_err(|e| e.to_string())?;
         write_private(&d.join("profile.json"), &text)
             .map_err(|e| format!("cannot write the profile of {}: {e}", p.device))
     }
@@ -1155,13 +1209,76 @@ mod tests {
         }));
     }
 
+    /// What may be sent belongs to one ROS system on that computer.
+    #[test]
+    fn commands_never_go_to_the_system_that_was_left() {
+        use crate::script::{Container, QueryEnv};
+        let mut p = Profile::new("lab/robot");
+        let relay = |domain, container: Option<&str>| Verified {
+            spec: EnvSpec {
+                relay: true,
+                rmw: "rmw_fastrtps_cpp".into(),
+                domain: 74,
+                ..crate::spec::tests::spec()
+            },
+            at_ms: 1,
+            limits: vec![],
+            robot: Some(QueryEnv {
+                domain,
+                container: container.map(|n| Container {
+                    engine: "docker".into(),
+                    name: n.into(),
+                    host_network: true,
+                }),
+                ..QueryEnv::new("humble")
+            }),
+            robot_arch: None,
+        };
+        let choice = |domain, container: Option<&str>| Chosen {
+            domain,
+            container: container.map(Into::into),
+        };
+        for (made, chosen, left) in [
+            (relay(Some(5), None), choice(None, None), false),
+            (relay(Some(5), None), choice(Some(5), Some(HOST)), false),
+            (relay(None, None), choice(Some(0), None), false),
+            (relay(Some(5), None), choice(Some(7), None), true),
+            (relay(Some(5), None), choice(None, Some("nav")), true),
+            (
+                relay(Some(5), Some("nav")),
+                choice(None, Some("nav")),
+                false,
+            ),
+            (relay(Some(5), Some("nav")), choice(None, Some(HOST)), true),
+            (relay(Some(5), Some("nav")), choice(None, Some("cam")), true),
+        ] {
+            (p.verified, p.source) = (Some(made), chosen);
+            assert_eq!(p.left_source(), left, "{:?}", p.source);
+            (p.send, p.call) = (vec![], vec![]);
+            assert!(p.relay().is_some(), "only receiving, it may go on");
+            p.call = vec!["/arm".into()];
+            assert_eq!(p.relay().is_none(), left);
+        }
+    }
+
     #[test]
     fn a_newer_or_damaged_profile_is_refused_not_overwritten() {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(t.path());
         let mut p = Profile::new("orin");
-        p.schema_version = 2;
+        let file = s.dir("orin").unwrap().join("profile.json");
+        // An older LabLink may read what it understands, and nothing else.
         s.save(&p).unwrap();
+        assert_eq!(s.load("orin").unwrap().unwrap().schema_version, 1);
+        p.call = vec!["/arm".into()];
+        s.save(&p).unwrap();
+        assert_eq!(s.load("orin").unwrap().unwrap().schema_version, 2);
+        let t2 = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            t2.replace("\"schema_version\": 2", "\"schema_version\": 3"),
+        )
+        .unwrap();
         assert!(s.load("orin").unwrap_err().contains("newer"));
         std::fs::write(s.dir("orin").unwrap().join("profile.json"), "{").unwrap();
         assert!(s.load("orin").is_err() && s.list()[0].is_err());

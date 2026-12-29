@@ -862,7 +862,8 @@ std::string layout(const std::string& type) {
     hex = b;
   } catch (const std::exception&) {
   }
-  known[type] = {lib, hex};
+  // Only what is installed: names that are made up must not fill the memory.
+  if (!hex.empty() && known.size() < 5000) known[type] = {lib, hex};
   return hex;
 }
 
@@ -1315,10 +1316,12 @@ class Sender {
       return true;
     }
     svc_turn_ = !svc_turn_;
-    if (!svc_q_.empty() && (svc_turn_ || (total_bytes_ == 0 && !inflight_.active))) {
+    if (!svc_q_.empty() && out_ - acked_ < window_ + 256 * 1024 && (svc_turn_ || (total_bytes_ == 0 && !inflight_.active))) {
       out_body = std::move(svc_q_.front());
       svc_q_.pop_front();
       svc_bytes_ -= out_body.size();
+      out_ += out_body.size();
+      way_.push_back({out_, mono_clock()});
       out_kind = SVC_PART;
       return true;
     }
@@ -1440,8 +1443,7 @@ class Sender {
       {
         std::unique_lock<std::mutex> lk(mu_);
         while (!next_frame(kind, body)) {
-          if (!svc_q_.empty()) continue;
-          if (total_bytes_ > 0 || inflight_.active) {
+          if (total_bytes_ > 0 || !svc_q_.empty() || inflight_.active) {
             cv_.wait_for(lk, std::chrono::milliseconds(50));
           } else {
             cv_.wait(lk);
@@ -1871,7 +1873,8 @@ int main(int argc, char** argv) {
       CallHead h {s.id, boot_clock() - age, ++next_call};
       std::vector<uint8_t> b(sizeof(h));
       std::memcpy(b.data(), &h, sizeof(h));
-      if (age > STALE_S || s.open.size() >= MAX_CALLS || !s.t->request.write(msg.get(), b) || !tx.put_service(SVC_CALL, b)) {
+      while (s.open.size() >= MAX_CALLS) s.open.erase(s.open.begin());  // never answered
+      if (age > STALE_S || !s.t->request.write(msg.get(), b) || !tx.put_service(SVC_CALL, b)) {
         calls_lost++;
         continue;
       }
@@ -1907,8 +1910,9 @@ int main(int argc, char** argv) {
       std::string owner;
       bool fresh = h.call > last_call;
       last_call = std::max(last_call, h.call);
-      if (fresh && it != services.end() && permitted(it->second->name, owner) && age_late(h.ts) < STALE_S && it->second->asked.size() < MAX_CALLS) {
+      if (fresh && it != services.end() && permitted(it->second->name, owner) && age_late(h.ts) < STALE_S) {
         auto& s = *it->second;
+        while (s.asked.size() >= MAX_CALLS) s.asked.erase(s.asked.begin());  // never answered
         auto msg = s.t->request.make();
         int64_t n = 0;
         if (s.t->request.read(b.data() + sizeof(h), b.size() - sizeof(h), msg.get())) {
@@ -1969,6 +1973,7 @@ int main(int argc, char** argv) {
       }
     }
   };
+  std::map<uint32_t, Json> held;  // here: offers whose name is taken
   auto offered = [&](const Json& o) {
     if (o.arr.size() < 4 || o.arr[0].kind != Json::NUM || services.size() >= MAX_SERVICES) return;
     uint32_t id = static_cast<uint32_t>(o.arr[0].whole());
@@ -1981,11 +1986,14 @@ int main(int argc, char** argv) {
       if (differs.size() < 50) differs.insert(ty);
       return;
     }
-    // One robot must not answer for another.
+    // One robot must not answer for another. The other one may end.
     if (node->get_service_names_and_types().count(name)) {
       conflicts.insert(name);
+      if (held.size() < MAX_SERVICES) held[id] = o;
       return;
     }
+    conflicts.erase(name);
+    held.erase(id);
     try {
       auto on = node;
       if (k == 3) {
@@ -2072,6 +2080,10 @@ int main(int argc, char** argv) {
       } else if (kind == SVC_GONE && here && b.size() == 4) {
         uint32_t id = 0;
         std::memcpy(&id, b.data(), 4);
+        if (auto h = held.find(id); h != held.end()) {
+          conflicts.erase(h->second.arr[1].str);
+          held.erase(h);
+        }
         services.erase(id);
         for (auto m = mirrors.begin(); m != mirrors.end();) {
           bool used = std::any_of(services.begin(), services.end(), [&](const auto& s) { return s.second->node == m->second; });
@@ -2081,9 +2093,15 @@ int main(int argc, char** argv) {
         DoneHead d {};
         std::memcpy(&d, b.data(), sizeof(d));
         if (unconfirmed.erase(d.call)) (d.ok ? calls_done : calls_lost)++;
+        // Refused: no answer will come.
+        for (auto& kv : services) {
+          if (!d.ok) kv.second->open.erase(d.call);
+        }
       } else if (kind == SVC_PART && b.size() >= sizeof(PartHead)) {
         PartHead h {};
         std::memcpy(&h, b.data(), sizeof(h));
+        handled_bytes += b.size();
+        ack_now();
         if (h.total > MAX_FRAME) die("oversized frame");
         if ((parts.size() > 8 && !parts.count(h.mid)) || parts_bytes + b.size() > MAX_SVC_QUEUE) {
           parts.clear();
@@ -2333,7 +2351,7 @@ int main(int argc, char** argv) {
     uint64_t link = std::max(far("dropped"), gaps_count - unwanted);
     std::vector<std::string> open, missing, problems, other(differs.begin(), differs.end());
     for (const auto& x : remote.at("differs").arr) {
-      if (valid_type(x.str) && !differs.count(x.str)) other.push_back(x.str);
+      if ((valid_type(x.str) || valid_service_type(x.str)) && !differs.count(x.str)) other.push_back(x.str);
     }
     if (auto u = uncounted(t); !u.empty()) open.push_back("here: " + u);
     if (auto& u = remote.at("uncounted").str; !u.empty()) open.push_back("robot: " + u.substr(0, 200));
@@ -2342,7 +2360,7 @@ int main(int argc, char** argv) {
       problems.push_back(no_memory);
     }
     for (const auto& x : theirs.arr) {
-      if (valid_type(x.str)) missing.push_back(x.str);
+      if (valid_type(x.str) || valid_service_type(x.str)) missing.push_back(x.str);
     }
     for (const auto& x : remote.at("problems").arr) problems.push_back(x.str.substr(0, 200));
     std::ostringstream o;
@@ -2424,7 +2442,7 @@ int main(int argc, char** argv) {
     turn.reset();
     orderly();
   };
-  double t_scan = 0.0, t_beat = 0.0, t_want = 0.0, t_stat = 0.0, t_load = 0.0;
+  double t_held = 0.0, t_scan = 0.0, t_beat = 0.0, t_want = 0.0, t_stat = 0.0, t_load = 0.0;
   bool told_up = false;
   // Where the system does not end this program with its parent.
   auto parent = cfg.at("parent").kind == Json::NUM ? static_cast<pid_t>(cfg.at("parent").num) : 0;
@@ -2455,6 +2473,10 @@ int main(int argc, char** argv) {
       t_scan = now;
       scan();
       if (!here) scan_services();
+    }
+    if (here && !held.empty() && now - t_held >= 1.0) {
+      t_held = now;
+      for (const auto& kv : std::map<uint32_t, Json>(held)) offered(kv.second);
     }
     if (now - t_want >= 0.1) {
       t_want = now;

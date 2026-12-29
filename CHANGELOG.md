@@ -46,6 +46,12 @@ Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
   included. A connection stays with the domain it was made with. By itself LabLink
   follows a robot to another domain only if nothing may be sent to it, its domain
   is gone and one other is in use.
+- What may be sent to a robot could reach another ROS system on the same
+  computer in more ways: when `--domain` or `--container` came together with
+  `--send`, after connecting again by hand, and when ROS ran in a container and
+  on the computer itself. It is bound to one domain and one container now.
+- The helper that `ros2` leaves running was not recognized with current ROS
+  releases, so `ros check` never named an outdated one.
 - ROS Connect said CONNECTED in domain 0 when the nodes ran under another
   account in another domain, and no data arrived. It uses their domain now.
 - A connection whose test messages passed was called connected although a topic

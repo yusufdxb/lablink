@@ -380,7 +380,7 @@ impl Live {
             Live::Arrives(t) => format!("live data arrives ({t})"),
             Live::Lost(t) => format!("{t} speaks on the robot and does not arrive here"),
             Live::Silent(t) => format!(
-                "only test messages so far: {} did not send anything in the last seconds",
+                "only test messages so far: no message of {} was seen here yet",
                 t.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
             ),
             Live::Nothing => {
@@ -410,15 +410,33 @@ impl Delivery {
             live: matches!(self.live(), Live::Arrives(_)),
         }
     }
+    /// A topic was heard there and not here, if only once: look longer.
+    pub fn suspect(&self) -> bool {
+        !matches!(self.live(), Live::Arrives(_))
+            && self.robot.live.iter().any(|r| {
+                let here = |h: &Watched| h.topic == r.topic && h.error.is_none();
+                r.received > 0 && self.here.live.iter().any(here)
+            })
+    }
+
     /// Whether the robot's own data arrives.
     pub fn live(&self) -> Live {
-        let heard = |s: &DeliverySide| {
-            s.live
-                .iter()
-                .find(|w| w.received > 0)
-                .map(|w| w.topic.clone())
+        // Not whatever else speaks here: a bag, or a node of this computer.
+        let theirs = |t: &str| {
+            self.robot.live.iter().any(|w| w.topic == t)
+                || self
+                    .robot
+                    .topics
+                    .iter()
+                    .any(|x| x.name == t && !x.pubs.is_empty())
         };
-        if let Some(t) = heard(&self.here) {
+        let heard = self
+            .here
+            .live
+            .iter()
+            .find(|w| w.received > 0 && theirs(&w.topic))
+            .map(|w| w.topic.clone());
+        if let Some(t) = heard {
             return Live::Arrives(t);
         }
         // Heard there while this computer listened to the same topic.
@@ -832,9 +850,11 @@ mod tests {
         };
         assert_eq!(live(vec![], vec![]), Live::Nothing);
         assert_eq!(
-            live(vec![w("/scan", 1)], vec![]),
+            live(vec![w("/scan", 1)], vec![w("/scan", 0)]),
             Live::Arrives("/scan".into())
         );
+        // A bag that plays on this computer is not the robot.
+        assert!(matches!(live(vec![w("/scan", 9)], vec![]), Live::Silent(_)));
         assert_eq!(
             live(vec![w("/scan", 0)], vec![w("/scan", 9)]),
             Live::Lost("/scan".into())

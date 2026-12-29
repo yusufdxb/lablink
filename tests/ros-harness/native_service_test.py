@@ -77,6 +77,11 @@ def here(d):
     l = ros(d, "service", "list", "--no-daemon", "--spin-time", "3"); ok("not permitted, malformed or laid out differently: no service here", "/arm" not in l and "/shutdown" not in l and e.alive(), l)
     for i in range(7, 400): e.offer(i, "/arm", SETBOOL, "")
     time.sleep(1); l = ros(d, "service", "list", "--no-daemon", "--spin-time", "3"); ok("offered 400 times: there once", l.split().count("/arm") == 1 and e.alive(), l)
+    e2 = End("here", d + 40); env = dict(os.environ, ROS_DOMAIN_ID=str(d + 40), RMW_IMPLEMENTATION="rmw_cyclonedds_cpp", ROS_LOCALHOST_ONLY="1")
+    own = subprocess.Popen([sys.executable, "-c", SERVER], env=env, stdout=subprocess.DEVNULL); time.sleep(3); e2.offer(1, "/arm", SETBOOL, ""); time.sleep(2); own.kill(); own.wait()
+    end = time.time() + 25; one = lambda: ros(d + 40, "service", "list", "--no-daemon", "--spin-time", "2")
+    while time.time() < end and "/arm" not in one(): pass
+    ok("the name was taken here for a while: offered once it is free", "/arm" in one()); e2.end()
     b = struct.pack("<IdQ", 7, clock(), 99) + TRUE; e.part(1, SVC_REPLY, 1, len(b), b); time.sleep(0.5); ok("an answer nobody waits for is ignored", e.alive(), e.err)
     for i in range(3000): e.part(1000 + i, SVC_REPLY, 0, 30 << 20, bytes(16384))
     time.sleep(1); rss = int(next(x for x in open(f"/proc/{e.p.pid}/status") if x.startswith("VmRSS")).split()[1]) / 1024 if e.alive() else -1

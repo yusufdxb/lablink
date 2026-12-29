@@ -903,7 +903,7 @@ def layout(ty):
                 h = (h ^ c) * 1099511628211 % (1 << 64)
             layouts[ty] = "%016x" % h
         except Exception:
-            layouts[ty] = ""
+            return ""  # not kept: made-up names must not fill the memory
     return layouts[ty]
 
 theirs, said = [], None  # the robot's, and what was last told
