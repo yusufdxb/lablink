@@ -401,6 +401,8 @@ pub struct RosPanel {
     /// Which ROS system on the device, for `topics_for`; empty: LabLink finds it.
     domain: String,
     container: String,
+    /// What these two showed at first.
+    shown: Chosen,
     /// Asked whether commands shall be limited, which only a relay can.
     confirm_limit: bool,
     /// Asked whether a direct connection, which holds no command back, shall
@@ -779,6 +781,7 @@ impl RosPanel {
                 .as_ref()
                 .map(|p| p.source.clone())
                 .unwrap_or_default();
+            self.shown = source.clone();
             self.domain = source.domain.map(|d| d.to_string()).unwrap_or_default();
             self.container = source.container.unwrap_or_default();
             self.topics_for = Some(id.clone());
@@ -1009,7 +1012,9 @@ impl RosPanel {
         let topics = self.topic_list();
         let mode = (self.mode != stored).then_some(self.mode);
         let call = send.as_ref().map(|_| std::mem::take(&mut self.call));
-        let source = Some(chosen(&self.domain, &self.container));
+        // Only what was changed here: the command line may have chosen meanwhile.
+        let source = chosen(&self.domain, &self.container);
+        let source = (source != self.shown).then_some(source);
         self.start(
             id,
             Cmd::Connect {

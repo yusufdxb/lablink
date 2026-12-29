@@ -1316,7 +1316,8 @@ class Sender {
       return true;
     }
     svc_turn_ = !svc_turn_;
-    if (!svc_q_.empty() && out_ - acked_ < window_ + 256 * 1024 && (svc_turn_ || (total_bytes_ == 0 && !inflight_.active))) {
+    if (!svc_q_.empty() && out_ - acked_ >= window_) full_ = true;
+    if (!svc_q_.empty() && out_ - acked_ < window_ && (svc_turn_ || (total_bytes_ == 0 && !inflight_.active))) {
       out_body = std::move(svc_q_.front());
       svc_q_.pop_front();
       svc_bytes_ -= out_body.size();

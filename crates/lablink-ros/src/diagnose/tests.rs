@@ -25,6 +25,7 @@ fn machine(name: &str, ip: &str, distro: &str) -> Inspection {
         domains: Default::default(),
         container: None,
         contained: false,
+        beside: false,
         containers: vec![],
         device: name.into(),
         host: Host {

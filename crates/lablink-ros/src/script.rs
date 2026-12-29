@@ -149,7 +149,7 @@ echo @@ll:daemon@@
 for p in /proc/[0-9]*; do
   not_ours "$p" || continue
   c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
-  case "$c" in *_ros2_daemon*|*"--name ros2-daemon"*) echo "pid=${p#/proc/} $(echo "$c" | grep -oE -- '--(rmw-implementation|ros-domain-id) [^ ]+' | tr '\n' ' ')";; esac
+  case "$c" in *_ros2_daemon*|*"--name ros2-daemon"*) [ "$(readlink "$p/ns/net" 2>/dev/null)" = "$(readlink /proc/$$/ns/net 2>/dev/null)" ] || continue; echo "pid=${p#/proc/} $(echo "$c" | grep -oE -- '--(rmw-implementation|ros-domain-id) [^ ]+' | tr '\n' ' ')";; esac
 done
 echo @@ll:end@@
 "#;

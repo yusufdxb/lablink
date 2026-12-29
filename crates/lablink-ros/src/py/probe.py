@@ -287,6 +287,15 @@ try:
     BIG = ("Image", "PointCloud", "Grid", "Map", "Mesh", "Marker", "Depth", "Tensor")
     FIRST = ("Clock", "LaserScan", "Imu", "Odometry", "JointState", "TFMessage", "BatteryState", "String")
 
+    def machine(i):
+        return bytes(i.endpoint_gid[2:4])
+
+    # Fast DDS writes the machine into every publisher's id: what this computer
+    # publishes itself, a bag for example, is not the robot's. Cyclone DDS does
+    # not say. By relay this computer's own topics are not in this domain.
+    ids = {machine(i) for i in node.get_publishers_info_by_topic(C["tx"])}
+    mine = (lambda i: machine(i) in ids) if C["side"] == "here" and not C["relay"] and "fastrtps" in R["rmw"] else (lambda i: False)
+
     def listenable():
         out = []
         for name, types in node.get_topic_names_and_types():
@@ -294,7 +303,7 @@ try:
             if (name.startswith("/lablink_probe_") or "/_" in name or not t
                     or name in ("/rosout", "/parameter_events") or name in C.get("send", [])):
                 continue
-            infos = [i for i in node.get_publishers_info_by_topic(name) if not i.node_name.startswith("_lablink_probe_")]
+            infos = [i for i in node.get_publishers_info_by_topic(name) if not i.node_name.startswith("_lablink_probe_") and not mine(i)]
             if infos:
                 short = t.split("/")[-1]
                 rank = FIRST.index(short) if short in FIRST else 50 + 50 * any(b in short for b in BIG)

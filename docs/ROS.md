@@ -242,7 +242,7 @@ lablink ros connect robot --call none        # withdraw
   never takes it to another one: name that one with `--domain` or `--container`,
   or permit it again after `ros disconnect`.
 - `ros2 action send_goal` of Jazzy ends on Ctrl-C without waiting for its own
-  cancel request to leave; about one in six did not get through in our test. Programs
+  cancel request to leave; 3 of 12 did not get through in our tests. Programs
   that wait for the answer always got it.
 
 ## Which ROS on that computer

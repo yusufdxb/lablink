@@ -202,6 +202,8 @@ pub struct Inspection {
     pub container: Option<script::Container>,
     /// ROS runs in a container that this account has no access to.
     pub contained: bool,
+    /// ROS runs on the computer itself, too, apart from this container.
+    pub beside: bool,
     /// Containers with ROS, when the account may use the engine.
     pub containers: Vec<Contained>,
     pub notes: Vec<String>,
@@ -228,6 +230,11 @@ impl Inspection {
         };
         let named = || self.distros.iter().filter(|d| d.name == name);
         named().find(of).or_else(|| named().next())
+    }
+
+    /// Programs in this network use ROS, by their ports.
+    pub fn own_domains(&self) -> bool {
+        !beside_helpers(&self.domains, &self.daemons).is_empty()
     }
 
     /// Every domain ROS uses there, as far as it can be seen.
@@ -403,8 +410,8 @@ fn facts(
     } else if !own
         && !matches!(effective_source, EnvSource::RunningNodes)
         && wanted.is_none()
-        && !domains.is_empty()
-        && !domains.contains_key(&own_domain)
+        && !beside_helpers(&domains, &daemons).is_empty()
+        && !beside_helpers(&domains, &daemons).contains_key(&own_domain)
     {
         // Programs that this account cannot look into, a system service or a
         // container, run in a domain its files do not name. Their ports do.
@@ -480,6 +487,7 @@ fn facts(
         domains,
         container: None,
         contained: false,
+        beside: false,
         containers: vec![],
         notes,
         duration_ms: 0,

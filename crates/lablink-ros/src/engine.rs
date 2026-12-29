@@ -295,22 +295,10 @@ impl Engine<'_> {
         self.say("Reading the ROS setup of both machines");
         self.robot.enter(None);
         let known = self.store.load(&at.id).ok().flatten();
-        let made_with = known.as_ref().and_then(Profile::source_domain);
-        // Commands go to the ROS system they were permitted for, or nowhere:
-        // also when a person connects again. Another one has to be named.
         let bound = known.as_ref().is_some_and(Profile::commands);
-        let made_in = known
-            .as_ref()
-            .and_then(Profile::source_container)
-            .map(|c| c.unwrap_or(crate::store::HOST).to_string());
-        let mut want = known.map(|p| p.source).unwrap_or_default();
-        let same = want.domain.is_none() || want.domain == made_with;
-        if same && (bound || self.unattended) && want.container.is_none() {
-            want.container = made_in;
-        }
-        if bound {
-            want.domain = want.domain.or(made_with);
-        }
+        let made = known.as_ref().map(Profile::made_with).unwrap_or_default();
+        let made_with = made.domain;
+        let want = known.map(|p| p.target()).unwrap_or_default();
         let source = |back| {
             let read = |want: &crate::store::Chosen| {
                 self.robot.enter(None);
@@ -318,20 +306,43 @@ impl Engine<'_> {
                     inspect::inspect_source(self.robot, &at.id, back, INSPECT_LIMIT, want.domain)?;
                 self.source(at, want, host, back, bound)
             };
-            let found = read(&want)?;
+            // One that only receives stays in its container while that runs;
+            // by itself LabLink does not leave it.
+            let inside = made.container.clone().filter(|c| {
+                want.is_empty() && !bound && (self.unattended || c != crate::store::HOST)
+            });
+            let found = match inside {
+                Some(c) => {
+                    let stay = crate::store::Chosen {
+                        container: Some(c),
+                        domain: None,
+                    };
+                    match read(&stay) {
+                        Err(RemoteError::Failed(_)) if !self.unattended => read(&want)?,
+                        r => r?,
+                    }
+                }
+                None => read(&want)?,
+            };
             // It stays with its robot for as long as that runs. By itself it
             // follows only where nothing else can be meant: that domain is
             // gone, and there is one other.
+            // The old domain says nothing about another container, and with
+            // something to send a domain that nobody named is asked for.
             let stay = made_with.filter(|d| {
                 let there = found.domains_in_use();
-                want.domain.is_none()
+                !bound
+                    && want.is_empty()
                     && *d != found.effective_domain()
                     && (there.contains(d) || self.unattended && there.len() != 1)
             });
             match stay {
                 Some(d) => read(&crate::store::Chosen {
                     domain: Some(d),
-                    ..want.clone()
+                    container: want.container.clone().or(match &found.container {
+                        Some(c) => Some(c.name.clone()),
+                        None => Some(crate::store::HOST.into()),
+                    }),
                 }),
                 None => Ok(found),
             }
@@ -479,6 +490,9 @@ impl Engine<'_> {
             c.name
         ));
         self.robot.enter(Some(&c));
+        // The computer's own programs, seen by their ports: they are not the
+        // container's, which has a network of its own.
+        let beside = want.container.is_none() && !c.host_network && host.own_domains();
         let mut ins =
             inspect::inspect_source(self.robot, &at.id, back, INSPECT_LIMIT, want.domain)?;
         if c.host_network {
@@ -494,6 +508,7 @@ impl Engine<'_> {
         }
         ins.containers = host.containers;
         ins.container = Some(c);
+        ins.beside = beside;
         Ok(ins)
     }
 
@@ -1071,9 +1086,8 @@ impl Engine<'_> {
         };
         // Which robot gets the commands is not LabLink's to guess.
         if p.commands() {
-            let known = !p.left_source();
+            let target = p.target();
             let domains = f.robot.domains_in_use();
-            let domain_open = p.source.domain.is_none() && !(known && p.source_domain().is_some());
             let others: Vec<String> = f
                 .robot
                 .containers
@@ -1081,9 +1095,10 @@ impl Engine<'_> {
                 .filter(|c| c.nodes > 0 && Some(&c.container) != f.robot.container.as_ref())
                 .map(|c| c.container.name.clone())
                 .collect();
-            let container_open =
-                p.source.container.is_none() && !(known && p.source_container().is_some());
-            if domain_open && domains.len() > 1 || container_open && !others.is_empty() {
+            let container_open = target.container.is_none();
+            if target.domain.is_none() && domains.len() > 1
+                || container_open && (!others.is_empty() || f.robot.beside)
+            {
                 return Ok(ambiguous(p, at, &f, &domains, &others, t0));
             }
         }
@@ -1341,6 +1356,9 @@ impl Engine<'_> {
                 robot: c.spec.relay.then(|| c.robot_env(&f)).flatten(),
                 robot_arch: c.spec.relay.then(|| arch(&f)).flatten(),
             });
+            if p.commands() {
+                p.commands_for = Some(p.made_with());
+            }
             // Only what a person just allowed is stored, never by the daemon
             // and never in place of an end they chose.
             if c.spec.relay && !o.background && o.allow.contains(&Permission::Relay) {
@@ -1993,14 +2011,13 @@ impl Engine<'_> {
             p.made = Some(p.asked());
         }
         if p.commands() {
+            // Where the step back leads, below: to what is here, or before it.
             let mut back = p.clone();
-            if let Some(o) = &p.previous {
+            if let Some(o) = p.previous.as_ref().filter(|_| !p.only_asked()) {
                 (back.verified, back.native) = (o.verified.clone(), o.native.clone());
             }
-            if (back.source_domain(), back.source_container())
-                != (p.source_domain(), p.source_container())
-            {
-                return Err(format!("the connection before this was with another ROS system on {0}, and what may be sent was permitted for this one, so it was not taken up; `lablink ros connect {0} --send none --call none` first", at.id));
+            if back.made_with() != p.target() {
+                return Err(format!("it leads to another ROS system on {0} than the one that what may be sent was named for, so it was not taken up; `lablink ros connect {0} --send none --call none` first", at.id));
             }
         }
         let own = |p: &Profile| p.mode.is_none_or(|m| m.allows_relay());
@@ -2512,7 +2529,9 @@ impl Engine<'_> {
         // Fixed before the setting changes.
         p.made = Some(p.made());
         let (mode, send, call) = (p.mode, p.send.clone(), p.call.clone());
+        let before = p.clone();
         change(&mut p)?;
+        p.name_commands(&before);
         p.requested = self.store.settings()?.requested(&p);
         if p.watch.len() > 5 || !p.watch.iter().all(|t| valid_topic(t)) {
             return Err("at most 5 topics, each an absolute ROS name such as /camera/image".into());
@@ -2978,6 +2997,12 @@ fn ambiguous(
     let mut there = vec![];
     if list.len() > 1 {
         there.push(format!("in the domains {}", list.join(", ")));
+    }
+    if f.robot.beside && containers.is_empty() {
+        let used = f.robot.container.as_ref().map_or("?", |c| &c.name);
+        there.push(format!(
+            "on the computer itself and in the container {used}"
+        ));
     }
     if !containers.is_empty() {
         let used = f
