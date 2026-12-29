@@ -34,6 +34,9 @@ def connect(w, way, link=None):
                 raise RuntimeError("something of LabLink's still runs")
         time.sleep(2)
         return 0.0, None
+    # A topic named for the relay limits commands, and DDS is refused then.
+    if w.ros("status")["connections"]:
+        w.ros("disconnect", "robot")
     t = time.time(); a = ["--allow", "relay", "--send", "/cmd"] if way == "relay" else []
     v = w.ros("connect", "robot", "--mode", way, *a)
     e = v["transport"]["effective"]; want = {"dds": ("managed-dds",), "auto": ("managed-dds", "native-dds", "direct")}.get(way, (way,))
