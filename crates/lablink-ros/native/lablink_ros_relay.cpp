@@ -1850,6 +1850,8 @@ int main(int argc, char** argv) {
   std::map<std::string, rclcpp::Node::SharedPtr> mirrors;  // here: nodes whose parameters may be asked for
   std::map<uint32_t, std::pair<uint8_t, std::vector<uint8_t>>> parts;
   uint32_t next_service = 0;
+  uint64_t last_call = 0;  // the robot: none is carried out twice
+  size_t parts_bytes = 0;
   uint64_t next_call = 0, calls_read = 0, calls_done = 0, calls_lost = 0;
   std::unordered_set<uint64_t> unconfirmed;
 
@@ -1903,7 +1905,9 @@ int main(int argc, char** argv) {
     if (kind == SVC_CALL && !here) {
       bool ok = false;
       std::string owner;
-      if (it != services.end() && permitted(it->second->name, owner) && age_late(h.ts) < STALE_S && it->second->asked.size() < MAX_CALLS) {
+      bool fresh = h.call > last_call;
+      last_call = std::max(last_call, h.call);
+      if (fresh && it != services.end() && permitted(it->second->name, owner) && age_late(h.ts) < STALE_S && it->second->asked.size() < MAX_CALLS) {
         auto& s = *it->second;
         auto msg = s.t->request.make();
         int64_t n = 0;
@@ -2081,15 +2085,23 @@ int main(int argc, char** argv) {
         PartHead h {};
         std::memcpy(&h, b.data(), sizeof(h));
         if (h.total > MAX_FRAME) die("oversized frame");
-        if (parts.size() > 8 && !parts.count(h.mid)) parts.clear();
+        if ((parts.size() > 8 && !parts.count(h.mid)) || parts_bytes + b.size() > MAX_SVC_QUEUE) {
+          parts.clear();
+          parts_bytes = 0;
+        }
+        parts_bytes += b.size();
         auto& p = parts[h.mid];
         p.first = h.kind;
         p.second.insert(p.second.end(), b.begin() + sizeof(h), b.end());
-        if (p.second.size() > h.total) {
+        auto drop = [&] {
           parts.erase(h.mid);
+          if (parts.empty()) parts_bytes = 0;
+        };
+        if (p.second.size() > h.total) {
+          drop();
         } else if (h.last) {
           auto whole = std::move(p);
-          parts.erase(h.mid);
+          drop();
           if (whole.second.size() == h.total) service_frame(whole.first, whole.second);
         }
       } else if (kind == MISSING && here) {

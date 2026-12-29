@@ -296,9 +296,10 @@ impl Engine<'_> {
         self.robot.enter(None);
         let known = self.store.load(&at.id).ok().flatten();
         let made_with = known.as_ref().and_then(Profile::source_domain);
+        // Commands go to the robot they were permitted for, or nowhere.
+        let bound = self.unattended && known.as_ref().is_some_and(|p| p.requested.limited);
         let mut want = known.map(|p| p.source).unwrap_or_default();
-        if self.unattended {
-            // Another robot is a person's decision.
+        if bound {
             want.domain = want.domain.or(made_with);
         }
         let source = |back| {
@@ -309,11 +310,14 @@ impl Engine<'_> {
                 self.source(at, want, host, back)
             };
             let found = read(&want)?;
-            // It stays with its robot for as long as that runs.
+            // It stays with its robot for as long as that runs. By itself it
+            // follows only where nothing else can be meant: that domain is
+            // gone, and there is one other.
             let stay = made_with.filter(|d| {
+                let there = found.domains_in_use();
                 want.domain.is_none()
                     && *d != found.effective_domain()
-                    && found.domains_in_use().contains(d)
+                    && (there.contains(d) || self.unattended && there.len() != 1)
             });
             match stay {
                 Some(d) => read(&crate::store::Chosen {

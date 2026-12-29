@@ -43,7 +43,9 @@ Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
 
 - A connection could move to another robot: when a second ROS system on the same
   computer had more nodes, the next check or connect followed that one, commands
-  included. A connection stays with the domain it was made with.
+  included. A connection stays with the domain it was made with. By itself LabLink
+  follows a robot to another domain only if nothing may be sent to it, its domain
+  is gone and one other is in use.
 - ROS Connect said CONNECTED in domain 0 when the nodes ran under another
   account in another domain, and no data arrived. It uses their domain now.
 - A connection whose test messages passed was called connected although a topic
