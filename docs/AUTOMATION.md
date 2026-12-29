@@ -126,6 +126,24 @@ exits with 3-7 is indistinguishable from a LabLink error by exit code alone.
 Use `--json`: LabLink errors always have `"status": "lablink_error"` and an
 `error.code` string; remote results never do.
 
+## Tunnels and loops
+
+Scripts written for LabLink before 0.4.4 need two changes. Both new forms work
+from 0.4.4 on.
+
+| Before 0.4.4 | Since 0.4.4 |
+|---|---|
+| `lablink ssh DEV -- -N -L 8765:127.0.0.1:8765` | `lablink ssh DEV --ssh-opt=-N --ssh-opt=-L8765:127.0.0.1:8765` |
+| `while read -r x; do lablink exec DEV "..."; done < list` | `while read -r x; do lablink exec -n DEV "..."; done < list` |
+
+- After `--` comes the remote command only. The old tunnel form runs `-N` as a
+  command on the device and fails there.
+- `lablink exec` passes piped input to the command. Without `-n`, the first
+  command in a loop can read the rest of the list, and the loop ends early
+  without an error.
+- A script that must also run with LabLink 0.4.3 or older can use
+  `lablink exec ... </dev/null`, which means the same as `-n` in every version.
+
 ## Pinning a version (`version --require`, `update --hold`)
 
 From 0.4.6 on; not in 0.4.4.

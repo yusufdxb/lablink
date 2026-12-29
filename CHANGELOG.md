@@ -6,6 +6,17 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `lablink ssh --help` described another build: it said that words after `--`
+  that start with `-` are ssh options. They are not, in any public version since
+  0.4.4; `--ssh-opt` is for those. Only the text was wrong.
+
+### Documentation
+
+- [Tunnels and loops](docs/AUTOMATION.md#tunnels-and-loops): what to change in
+  scripts written for versions before 0.4.4.
+
 ## [0.4.6] - 2026-12-28
 
 A pre-release, the first release after 0.4.4. It includes 0.4.5.

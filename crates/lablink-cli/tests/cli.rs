@@ -895,6 +895,59 @@ fn ssh_remote_args_that_look_like_options_or_hosts_are_inert() {
     }
 }
 
+/// The help is part of the documented interface: it says what this build does
+/// with words after `--`, and names no other build.
+#[test]
+fn help_describes_the_public_interface() {
+    let help = |args: &[&str]| {
+        let o = lablink(None, args);
+        assert_eq!(code(&o), 0, "{args:?}");
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(!text.contains("private build"), "{args:?}: {text}");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let ssh = help(&["ssh", "--help"]);
+    assert!(
+        ssh.contains("Never read as ssh options") && ssh.contains("use `--ssh-opt`"),
+        "{ssh}"
+    );
+    assert!(!ssh.contains("are ssh options instead"), "{ssh}");
+    let exec = help(&["exec", "--help"]);
+    assert!(exec.contains("-n, --no-stdin"), "{exec}");
+    assert!(exec.contains("reaches the command"), "{exec}");
+    for sub in ["scp", "trust", "status", "ros"] {
+        help(&[sub, "--help"]);
+    }
+}
+
+/// `lablink exec` in a shell's `while read` loop: with `-n` every line is
+/// handled, with its own exit code and quoting; without it the first command
+/// may read the rest of the list, as with ssh.
+#[test]
+fn exec_in_a_read_loop_handles_every_line_with_no_stdin() {
+    let e = setup("");
+    wait_color(&e, "jetson-a", "green");
+    let run = |flag: &str| {
+        let script = format!(
+            r#"printf '0 a\n3 b  c\n0 it'"'"'s\n' | while read -r rc word; do
+  "$LL" exec {flag} jetson-a "cat >/dev/null; printf '<%s>' \"$word\"; exit $rc"; echo "=$?"
+done"#
+        );
+        let o = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env("LL", env!("CARGO_BIN_EXE_lablink"))
+            .env("NO_COLOR", "1")
+            .env("LABLINK_CONFIG", "/nonexistent/lablink/config.yaml")
+            .env("LABLINK_SOCKET", &e.daemon.socket)
+            .env("FAKE_SSH_ARGS", &e.args_file)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    assert_eq!(run("-n"), "<a>=0\n<b  c>=3\n<it's>=0\n");
+    assert_eq!(run(""), "<a>=0\n", "piped input belongs to the command");
+}
+
 #[test]
 fn ssh_opt_goes_before_the_host_and_cannot_weaken_pinning() {
     let e = setup("");
