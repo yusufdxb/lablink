@@ -74,6 +74,8 @@ pub struct Status {
     pub missing_types: Vec<String>,
     /// Types the robot's end cannot load; their topics are not offered.
     pub missing_on_robot: Vec<String>,
+    /// Types defined differently at the two ends; their topics are not carried.
+    pub different_types: Vec<String>,
     /// What the link from the robot carries now.
     pub rate_bps: u64,
     /// Messages were dropped in the last two seconds: `rate_bps` is all the
@@ -426,7 +428,11 @@ impl Plan {
             Err(why) => crate::helper::fallback(why),
         };
         // As the robot's own programs: `--jpeg` may need a package of its user.
-        Self::script(&self.robot, &self.robot.prelude(), "", &native, &cfg)
+        let s = Self::script(&self.robot, &self.robot.prelude(), "", &native, &cfg)?;
+        Ok(match &self.robot.container {
+            Some(c) => c.wrap(&s),
+            None => s,
+        })
     }
 
     /// This computer's end, as a program with arguments. It first writes the

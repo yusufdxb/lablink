@@ -373,6 +373,15 @@ fn installed(d: &crate::inspect::Distro) -> Runtime {
     }
 }
 
+/// The setup file of `distro` on this computer, when it was built from source.
+fn setup_of(f: &Facts, runtime: &Runtime, distro: &str) -> Option<String> {
+    f.here
+        .distros
+        .iter()
+        .find(|d| *runtime == Runtime::Native && d.name == distro)
+        .and_then(|d| d.setup.clone())
+}
+
 fn runtimes(f: &Facts, distro: &str, rmw: &str, containers: &Containers) -> Vec<Choice> {
     let mut v = Vec::new();
     let native = f
@@ -517,6 +526,13 @@ pub fn candidates(
         || f.net
             .as_ref()
             .is_some_and(|n| n.unicast() && !n.multicast());
+    // How a container is started is not LabLink's to change, and a file written
+    // into one is gone with it.
+    let fixable =
+        |c: &&Cause| c.side == Side::Robot && c.blocking && ROBOT_FIXABLE.contains(&c.code);
+    if f.robot.container.is_some() && causes.iter().any(|c| fixable(&c)) {
+        return vec![];
+    }
     let robot_change = causes
         .iter()
         .any(|c| c.side == Side::Robot && c.blocking && ROBOT_FIXABLE.contains(&c.code))
@@ -567,6 +583,7 @@ pub fn candidates(
                     overlays: overlays.to_vec(),
                     relay: false,
                     discovery_server: servers.map(str::to_string),
+                    setup: setup_of(f, &ch.runtime, &ch.distro),
                 },
                 fixes: fixes.clone(),
                 needs: needs.clone(),
@@ -634,19 +651,45 @@ pub fn relay_candidates(
     } else {
         RELAY_RMW
     };
-    runtimes(f, distro, rmw, containers)
+    let mut ways: Vec<Choice> = runtimes(f, distro, rmw, containers)
         .into_iter()
-        // Serialized messages only fit the same message definitions.
         .filter(|ch| ch.distro == distro && ch.rmw == ch.runtime.relay_rmw())
+        .collect();
+    // Or whatever ROS there is on this computer. Each end speaks DDS only on
+    // its own machine, so the two distributions never meet in one domain; what
+    // passes are messages, and only of types that both lay out alike.
+    if f.here.host.python3 && f.here.host.bash {
+        ways.extend(
+            f.here
+                .distros
+                .iter()
+                .filter(|d| d.name != distro)
+                .map(|d| (d, installed(d)))
+                .filter(|(d, r)| d.rmws.iter().any(|x| x == r.relay_rmw()))
+                .map(|(d, runtime)| Choice {
+                    distro: d.name.clone(),
+                    rmw: runtime.relay_rmw().into(),
+                    runtime,
+                    needs: vec![],
+                    limits: vec![format!("ROS 2 {} here, {distro} there: topics whose message type the two define differently are left out", d.name)],
+                }),
+        );
+    }
+    ways.sort_by_key(|c| (c.needs.len(), c.limits.len()));
+    ways.into_iter()
         .map(|ch| {
             let mut needs = ch.needs;
             needs.push(Permission::Relay);
+            let setup = setup_of(f, &ch.runtime, &ch.distro);
+            let mut limits = ch.limits;
+            limits.push("relayed through the SSH session: topics only, no services, actions, parameters or node names".into());
             Candidate {
                 spec: EnvSpec {
                     distro: ch.distro,
                     runtime: ch.runtime,
                     domain,
                     rmw: ch.rmw,
+                    setup,
                     interface: if prefix && cfg!(target_os = "macos") {
                         "lo0".into()
                     } else {
@@ -666,7 +709,7 @@ pub fn relay_candidates(
                 robot_change: None,
                 probe_index: false,
                 // Each end uses its own DDS: mixing vendors does not arise.
-                limits: vec!["relayed through the SSH session: topics only, no services, actions, parameters or node names".into()],
+                limits,
             }
         })
         .collect()
@@ -685,7 +728,7 @@ pub fn relay_lacks(f: &Facts) -> String {
         let rmw = RELAY_RMW.replace('_', "-");
         return format!("The relay needs the package ros-{distro}-{rmw} on this computer: `sudo apt install ros-{distro}-{rmw}`.");
     }
-    format!("The relay needs ROS 2 {distro}, the robot's distribution, on this computer too. Install it, or install Docker or Podman and let your account use it: LabLink then runs a container of ROS 2 {distro}.")
+    format!("The relay needs ROS 2 on this computer, best {distro}, the robot's distribution. Install it, or install Docker or Podman and let your account use it: LabLink then runs a container of ROS 2 {distro}.")
 }
 
 /// The environment the robot's nodes would need to be reachable.
@@ -710,6 +753,7 @@ fn robot_change(f: &Facts, distro: &str, rmw: &str, domain: u32, no_multicast: b
                 overlays: vec![],
                 relay: false,
                 discovery_server: None,
+                setup: None,
             }
             .cyclone_xml(),
         );
@@ -859,10 +903,26 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_needs_the_robots_distribution_here() {
+    fn a_relay_needs_ros_here_best_the_robots_distribution() {
         let f = facts("jazzy", "humble");
-        assert!(!relay_runs(&f, &Containers::default()));
-        assert!(relay_lacks(&f).contains("Install it, or install Docker"));
+        // Its ends never meet in one domain: another distribution will do.
+        let r = relay_candidates(&f, &[], &Containers::default(), &[], 33, true);
+        assert_eq!((r.len(), r[0].spec.distro.as_str()), (1, "jazzy"));
+        assert_eq!(
+            r[0].needs,
+            [Permission::Relay],
+            "nobody joins the robot's domain"
+        );
+        assert!(r[0].limits[0].contains("define differently"));
+        // The robot's own, when it can be had without a download.
+        let r = relay_candidates(&f, &[], &docker(&["lablink-ros-env:humble"]), &[], 33, true);
+        assert_eq!(r[0].spec.distro, "humble");
+        let r = relay_candidates(&f, &[], &docker(&[]), &[], 33, true);
+        assert_eq!(r[0].spec.distro, "jazzy");
+        let mut none = facts("humble", "humble");
+        none.here.distros.clear();
+        assert!(!relay_runs(&none, &Containers::default()));
+        assert!(relay_lacks(&none).contains("Install it, or install Docker"));
         // ROS is there, but not the middleware the relay's end uses.
         let mut bare = facts("humble", "humble");
         bare.here.distros[0].rmws = vec!["rmw_cyclonedds_cpp".into()];
@@ -891,7 +951,8 @@ mod tests {
             let mut f = facts("jazzy", "humble");
             change(&mut f);
             let r = relays(&f);
-            assert_eq!(r.len(), 1, "the robot's distribution only");
+            assert_eq!(r.len(), 2, "the robot's distribution, then this computer's");
+            assert_eq!(r[0].spec.distro, "humble");
             assert!(r[0].needs == [Permission::Relay] && !r[0].limits.is_empty());
             r[0].spec.validate().unwrap();
             let q = r[0].spec.query_env(std::path::Path::new("/d"));

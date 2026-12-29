@@ -55,7 +55,7 @@ class World:
         for c, d, ip in ((self.ws, self.ws_distro, 2), (self.rb, self.robot_distro, 3)):
             sh("docker", "run", "-d", "--rm", "--init", "--name", c, "--hostname", c.split("-", 1)[1],
                "--network", self.net, "--ip", f"{self.sub}.{ip}", "--cap-add", "NET_ADMIN",
-               "-v", f"{self.bins}:/ll:ro", "-v", f"{HERE}:/h:ro",
+               "-v", f"{self.bins}:/ll:ro", "-v", f"{HERE}:/h:ro", *self.extra(c),
                f"lablink-ros-harness:{d}", "sleep", "3600")
         if self.second:
             sh("docker", "network", "connect", "--ip", f"{self.sub2}.3", self.net2, self.rb)
@@ -67,6 +67,10 @@ class World:
         self.fp = fp
         self.daemon()
         return self
+
+    def extra(self, container):
+        """More arguments for `docker run`; for worlds built on this one."""
+        return []
 
     def config(self, ip, fp):
         self.on(self.ws, f"""mkdir -p ~/.config/lablink ~/run; chmod 700 ~/run; cat > ~/.config/lablink/config.yaml <<'X'

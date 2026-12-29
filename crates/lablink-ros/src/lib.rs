@@ -56,6 +56,9 @@ pub trait Remote: Sync {
     fn managed_prefix(&self, _distro: &str) -> Option<String> {
         None
     }
+    /// From now on scripts run in this container on that machine; `None`: on
+    /// the machine itself.
+    fn enter(&self, _container: Option<&script::Container>) {}
 }
 
 /// Ask the daemon where `device` is. Refused, with the daemon's own error,
@@ -113,11 +116,34 @@ pub fn refresh_daemon(client: &Client, store: &store::Store, device: &str) -> Re
 /// Runs scripts through the daemon-resolved, pinned-key SSH path.
 pub struct SshRemote<'a> {
     pub client: &'a Client,
+    inside: std::sync::Mutex<Option<script::Container>>,
+}
+
+impl<'a> SshRemote<'a> {
+    pub fn new(client: &'a Client) -> SshRemote<'a> {
+        SshRemote {
+            client,
+            inside: Default::default(),
+        }
+    }
 }
 
 impl Remote for SshRemote<'_> {
     fn run(&self, device: &str, script: &str, timeout: Duration) -> Result<String, RemoteError> {
+        let inside = self
+            .inside
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let script = match &inside {
+            Some(c) => &c.wrap(script),
+            None => script,
+        };
         lablink_doctor::run_pinned_script(self.client, device, script, timeout)
+    }
+
+    fn enter(&self, container: Option<&script::Container>) {
+        *self.inside.lock().unwrap_or_else(|p| p.into_inner()) = container.cloned();
     }
 }
 

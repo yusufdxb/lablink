@@ -212,8 +212,14 @@ impl Facts {
 
     /// The environment the robot's nodes use.
     pub fn robot_env(&self) -> Option<QueryEnv> {
-        self.robot_distro()
-            .map(|d| QueryEnv::from_env(d, &self.robot.effective))
+        let d = self.robot_distro()?;
+        let at = self.robot.installation();
+        Some(QueryEnv {
+            root: at.and_then(|i| i.prefix.clone()),
+            setup: at.and_then(|i| i.setup.clone()),
+            container: self.robot.container.clone(),
+            ..QueryEnv::from_env(d, &self.robot.effective)
+        })
     }
 
     /// The workspaces of the robot's nodes, overlays first. Only processes of
@@ -463,10 +469,14 @@ pub fn static_causes(f: &Facts, managed: Option<&EnvSpec>) -> Vec<Cause> {
             Side::Robot,
             true,
             match &f.robot.distro {
-                Some(d) => format!("{}: its nodes use ROS 2 {d}, which is not under /opt/ros (a container or a source build?)", f.device),
-                None => format!("{}: no ROS 2 installation under /opt/ros", f.device),
+                _ if f.robot.contained => format!("{}: ROS 2 runs there in a container, and the account {} may not use the container engine", f.device, f.robot.host.user),
+                Some(d) => format!("{}: its nodes use ROS 2 {d}, but LabLink found no installation of it that it can use", f.device),
+                None => format!("{}: no ROS 2 found, neither installed nor in a running container", f.device),
             },
         );
+        if f.robot.contained {
+            out.0.last_mut().unwrap().hint = Some(format!("On {}, an administrator can allow it with `sudo usermod -aG docker {}` (this gives the account the rights of root there); then connect again. Or add the device with an account that may use docker.", f.device, f.robot.host.user));
+        }
     } else if !f.robot.host.python3 || !f.robot.host.bash {
         out.add(
             Code::RosMissingRobot,
@@ -525,6 +535,14 @@ fn network(f: &Facts, managed: Option<&EnvSpec>, out: &mut Causes) {
             ),
         )
         .hint = Some("Connect to the gateway device, or join the robot's own network.".into());
+        if let Some(c) = &f.robot.container {
+            let last = out.0.last_mut().unwrap();
+            last.summary = format!(
+                "the container {} on {} has a network of its own; DDS does not cross it",
+                c.name, f.device
+            );
+            last.hint = Some("The relay reaches it as it is. For direct DDS, start the container with `--network host`.".into());
+        }
         return;
     }
     let Some(p) = &f.path else {
@@ -852,6 +870,39 @@ fn side_causes(f: &Facts, c: &Conf, out: &mut Causes) {
             false,
             format!("{who}: its running ROS processes do not all use the same discovery settings; LabLink follows the most common ones"),
         );
+    }
+    let domains = c.ins.domains_in_use();
+    if side == Side::Robot && domains.len() > 1 {
+        let used = c.ins.effective_domain();
+        let l: Vec<String> = domains.iter().map(u32::to_string).collect();
+        out.add(
+            Code::NodesDisagree,
+            side,
+            false,
+            format!(
+                "{who}: ROS runs in the domains {} there; this connection is with domain {used}",
+                l.join(", ")
+            ),
+        )
+        .hint = Some(format!(
+            "Choose another one with `lablink ros connect {who} --domain N`."
+        ));
+    }
+    let others: Vec<&str> = c
+        .ins
+        .containers
+        .iter()
+        .filter(|x| x.nodes > 0 && Some(&x.container) != c.ins.container.as_ref())
+        .map(|x| x.container.name.as_str())
+        .collect();
+    if side == Side::Robot && !others.is_empty() {
+        out.add(
+            Code::NodesDisagree,
+            side,
+            false,
+            format!("{who}: ROS nodes also run in the container(s) {} there, which this connection does not include", others.join(", ")),
+        )
+        .hint = Some(format!("Choose one with `lablink ros connect {who} --container NAME`."));
     }
     if c.ins.unreadable_processes > 0 {
         out.add(
@@ -1203,6 +1254,15 @@ pub fn relay_types(device: &str, s: &crate::relay::Status) -> Vec<Cause> {
             "It uses the workspaces of the robot's nodes as they ran when it was connected; connect again when nodes of another workspace were started.",
         )
     }));
+    out.extend(s.different_types.iter().filter(ok).map(|t| Cause {
+        code: Code::TypeDefinitionMismatch,
+        ..cause(
+            Side::Between,
+            t,
+            format!("{t} is defined differently on the two machines, so its topics are not carried"),
+            "Its messages would be misread. Use the same version of its package on both machines, or the robot's distribution here (LabLink can run it in a container).",
+        )
+    }));
     out
 }
 
@@ -1359,6 +1419,16 @@ pub fn delivery_causes(
             .take(6)
             .map(|n| n.to_string())
             .collect();
+    }
+    if let (true, crate::probe::Live::Lost(t)) = (d.both_ways(), d.live()) {
+        let c = out.add(
+            Code::TopicSilent,
+            Side::Between,
+            true,
+            format!("test messages pass, but {t}, which {dev} publishes, does not arrive here"),
+        );
+        c.hint = Some("Its publisher may be bound to another network than the one between the two computers, or was started before the network changed.".into());
+        c.finding = Some("robot-data-missing".into());
     }
     for (s, side, who) in ends {
         if let Some(e) = &s.graph_error {

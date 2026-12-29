@@ -20,6 +20,39 @@ not_ours() { [ "$(sed 's/.*) //' "$1/stat" 2>/dev/null | cut -d' ' -f3)" != "$ow
 lablinks() { tr '\0' ' ' < "$1/cmdline" 2>/dev/null | grep -qF _lablink_; }
 "#;
 
+/// ROS outside `/opt/ros`: built from source, or a conda, pixi or RoboStack
+/// environment. Found by what running programs use, what the shell files
+/// source, and the places the installation guides name. Only a directory with
+/// `ros_environment` is ROS itself; a workspace on top of one has none.
+const ELSEWHERE: &str = r#"known=" "
+elsewhere() {
+  d=${1%/setup.bash}
+  case "$d/" in /opt/ros/*|//*) return;; esac
+  case "$known" in *" $d "*) return;; esac
+  [ -f "$d/setup.bash" ] || return
+  h=; for c in "$d" "$d/ros_environment"; do [ -d "$c/share/ros_environment" ] && h=$c; done
+  [ -n "$h" ] || return
+  known="$known$d "
+  n=$(cat "$h"/share/ros_environment/environment/*ros_distro.sh 2>/dev/null | sed -n 's/.*ROS_DISTRO=["'\'']\{0,1\}\([a-z][a-z]*\).*/\1/p' | head -n 1)
+  [ -n "$n" ] || return
+  r=no; for x in "$d/bin/ros2" "$d/ros2cli/bin/ros2"; do [ -x "$x" ] && r=yes; done
+  echo "distro=$n ros2=$r"
+  if [ -d "$d/conda-meta" ]; then echo "  prefix=$d"; else echo "  setup=$d/setup.bash"; fi
+  for l in "$d"/lib/librmw_*_cpp.so "$d"/rmw_*/lib/librmw_*_cpp.so; do [ -e "$l" ] && echo "  rmw=$(basename "$l" .so | sed 's/^lib//')"; done
+}
+for p in /proc/[0-9]*; do
+  [ -r "$p/environ" ] && tr '\0' '\n' < "$p/environ" 2>/dev/null | sed -n 's/^AMENT_PREFIX_PATH=//p'
+done | sort -u | tr ':' '\n' | grep -v '^/opt/ros/' | sort -u | head -n 400 | {
+  while IFS= read -r a; do [ -n "$a" ] || continue; elsewhere "$a"; elsewhere "${a%/*}"; done
+  for f in "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+    [ -r "$f" ] && sed -n 's/^[[:space:]]*\(source\|\.\)[[:space:]]\{1,\}["'\'']\{0,1\}\([^"'\'' ]*setup\.\)\(ba\|z\)\{0,1\}sh.*/\2bash/p' "$f"
+  done | head -n 20 | {
+    while IFS= read -r a; do case "$a" in "~/"*) a=$HOME/${a#"~/"};; '$HOME/'*) a=$HOME/${a#'$HOME/'};; '${HOME}/'*) a=$HOME/${a#'${HOME}/'};; esac; elsewhere "$a"; done
+    for a in "$HOME"/ros2_*/install "$HOME"/miniforge3/envs/* "$HOME"/mambaforge/envs/* "$HOME"/miniconda3/envs/* "$HOME"/micromamba/envs/*; do elsewhere "$a"; done
+  }
+}
+"#;
+
 pub const INSPECT: &str = r#"LC_ALL=C; export LC_ALL
 echo @@ll:host@@
 echo "home=$HOME"
@@ -39,7 +72,7 @@ for d in /opt/ros/*/; do
     [ -r "${d}share/$k/package.xml" ] && echo "  pkg=$k $(sed -n 's:.*<version[^>]*>\([0-9.]*\)</version>.*:\1:p' "${d}share/$k/package.xml" | head -n 1)"
   done
 done
-echo @@ll:session_env@@
+@ELSEWHERE@echo @@ll:session_env@@
 env | grep -E '^(ROS_DISTRO|ROS_DOMAIN_ID|ROS_LOCALHOST_ONLY|ROS_AUTOMATIC_DISCOVERY_RANGE|ROS_STATIC_PEERS|RMW_IMPLEMENTATION|CYCLONEDDS_URI|FASTRTPS_DEFAULT_PROFILES_FILE|FASTDDS_DEFAULT_PROFILES_FILE|ROS_DISCOVERY_SERVER|FASTDDS_BUILTIN_TRANSPORTS|ROS_SECURITY_ENABLE|AMENT_PREFIX_PATH|COLCON_PREFIX_PATH|LABLINK_ROS_ENV|ROS_SUPER_CLIENT)=' | cut -c1-4000 | head -n 20
 echo @@ll:shell_files@@
 for f in /etc/environment /etc/profile.d/*.sh "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.bashrc"; do
@@ -71,6 +104,10 @@ for p in /proc/[0-9]*; do
   case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in *--ros-args*|*/opt/ros/*) u=$((u+1));; esac
 done
 echo "count=$u"
+echo @@ll:ports@@
+# UDP ports in the range of DDS, whoever holds them: they name the domains in
+# use here, also those of programs that this account cannot read.
+awk 'NR>1{split($2,a,":");h=toupper(a[2]);v=0;for(i=1;i<=length(h);i++)v=v*16+index("0123456789ABCDEF",substr(h,i,1))-1;if(v>=7400)print v}' /proc/net/udp 2>/dev/null | sort -n | uniq -c | head -n 1500 | awk '{print $2" "$1}'
 echo @@ll:interfaces@@
 if command -v ip >/dev/null 2>&1; then
   ip -o link show 2>&1 | head -n 40
@@ -128,6 +165,7 @@ pub fn inspect_script(peer: Option<Ipv4Addr>) -> String {
     };
     INSPECT
         .replace("@OWN_SESSION@", OWN_SESSION)
+        .replace("@ELSEWHERE@", ELSEWHERE)
         .replace("@PEER_ROUTE@", &route)
 }
 
@@ -168,6 +206,13 @@ pub struct QueryEnv {
     /// The prefix it is installed in, when not `/opt/ros/<distro>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    /// The `setup.bash` of a ROS that was built from source, when it is not
+    /// in `/opt/ros/<distro>` either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
+    /// The container on that machine these programs run in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<Container>,
     pub domain: Option<u32>,
     pub rmw: Option<String>,
     pub localhost_only: bool,
@@ -193,6 +238,62 @@ pub struct QueryEnv {
     pub security: Option<String>,
 }
 
+/// A running container on the machine whose ROS is wanted. What LabLink runs
+/// there runs in it, through the account's own access to the engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Container {
+    pub engine: String,
+    pub name: String,
+    /// It shares the machine's network, so DDS can reach it from outside.
+    pub host_network: bool,
+}
+
+impl Container {
+    pub fn valid_name(n: &str) -> bool {
+        n.len() <= 128
+            && n.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && n.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+    }
+
+    pub fn valid(&self) -> bool {
+        ["docker", "podman"].contains(&self.engine.as_str()) && Self::valid_name(&self.name)
+    }
+
+    /// `script` (sh), run inside. Its input and output are the session's: a
+    /// program that reads its input ends with the session, although the engine
+    /// does not end it.
+    pub fn wrap(&self, script: &str) -> String {
+        format!(
+            "exec {} exec -i {} sh -c {}",
+            self.engine,
+            self.name,
+            shell_quote(script)
+        )
+    }
+}
+
+/// The containers of a machine that have ROS: `c=<name>|<network>|<distros>|<nodes>`.
+/// Looks, and starts nothing that stays.
+pub const CONTAINERS: &str = r#"LC_ALL=C; export LC_ALL
+look='d=; for x in /opt/ros/*/setup.bash; do [ -f "$x" ] || continue; x=${x%/setup.bash}; d="$d${x##*/},"; done; n=0; for p in /proc/[0-9]*; do tr "\0" "\n" < "$p/cmdline" 2>/dev/null | grep -qxF -e --ros-args && n=$((n+1)); done; echo "$d|$n"'
+for e in docker podman; do
+  command -v $e >/dev/null 2>&1 || continue
+  l=$(timeout 10 $e ps --format '{{.Names}}' 2>&1) || { case "$l" in *denied*) echo "denied=$e";; esac; continue; }
+  echo "engine=$e"
+  echo "$l" | head -n 15 | while IFS= read -r n; do
+    n=${n%%,*}; [ -n "$n" ] || continue
+    r=$(timeout 10 $e exec "$n" sh -c "$look" </dev/null 2>/dev/null | head -n 1)
+    case "$r" in *,*\|*) echo "c=$n|$($e inspect -f '{{.HostConfig.NetworkMode}}' "$n" 2>/dev/null)|$r";; esac
+  done
+done
+# Seen from outside, also without access to the engine.
+for p in /proc/[0-9]*; do
+  tr '\0' '\n' < "$p/cmdline" 2>/dev/null | grep -qxF -e --ros-args && grep -qE '(docker|libpod|containerd)' "$p/cgroup" 2>/dev/null && { echo contained=yes; break; }
+done
+echo @@ll:end@@
+"#;
+
 /// The one enclave of a connection's keystore ([`QueryEnv::security`]).
 pub const ENCLAVE: &str = "lablink";
 
@@ -208,6 +309,8 @@ impl QueryEnv {
         QueryEnv {
             distro: distro.to_string(),
             root: None,
+            setup: None,
+            container: None,
             domain: None,
             rmw: None,
             localhost_only: false,
@@ -286,6 +389,11 @@ impl QueryEnv {
         bad(
             all(&self.root, crate::managed::valid_prefix),
             "ROS installation",
+        )?;
+        bad(all(&self.setup, valid_path), "ROS setup file")?;
+        bad(
+            self.container.as_ref().is_none_or(Container::valid),
+            "container",
         )?;
         bad(self.domain.is_none_or(|d| d <= 232), "domain")?;
         bad(all(&self.rmw, valid_rmw), "RMW")?;
@@ -366,7 +474,7 @@ impl QueryEnv {
     pub fn prelude(&self) -> String {
         let mut s = format!(
             "{UNSET}; {} >/dev/null 2>&1; ",
-            source_ros(&self.distro, self.root.as_deref())
+            source_ros(&self.distro, self.root.as_deref(), self.setup.as_deref())
         );
         for o in &self.overlays {
             let _ = write!(
@@ -381,7 +489,7 @@ impl QueryEnv {
             for p in self.prefixes.iter().rev() {
                 let _ = write!(s, " {}", shell_quote(p));
             }
-            s.push_str("; do AMENT_PREFIX_PATH=\"$p:$AMENT_PREFIX_PATH\"; [ -d \"$p/lib\" ] && LD_LIBRARY_PATH=\"$p/lib:$LD_LIBRARY_PATH\"; for d in \"$p\"/lib/python3*/site-packages \"$p\"/local/lib/python3*/dist-packages; do [ -d \"$d\" ] && PYTHONPATH=\"$d:$PYTHONPATH\"; done; done; export AMENT_PREFIX_PATH LD_LIBRARY_PATH PYTHONPATH; ");
+            s.push_str("; do AMENT_PREFIX_PATH=\"$p:$AMENT_PREFIX_PATH\"; for d in \"$p\"/lib/*-linux-gnu \"$p/lib\"; do [ -d \"$d\" ] && LD_LIBRARY_PATH=\"$d:$LD_LIBRARY_PATH\"; done; for d in \"$p\"/lib/python3*/site-packages \"$p\"/local/lib/python3*/dist-packages; do [ -d \"$d\" ] && PYTHONPATH=\"$d:$PYTHONPATH\"; done; done; export AMENT_PREFIX_PATH LD_LIBRARY_PATH PYTHONPATH; ");
         }
         for e in self.exports() {
             s.push_str(&e);
@@ -401,8 +509,10 @@ pub const PYTHON_ISOLATE: &str = "unset PYTHONHOME PYTHONSTARTUP PYTHONUSERBASE 
 /// directory with its own Python and tools, all of which find each other, so
 /// these variables are all there is to set. ROS's setup files are not used:
 /// they break where the path has a space ("Application Support").
-pub fn source_ros(distro: &str, root: Option<&str>) -> String {
+/// `setup`: of a ROS built from source.
+pub fn source_ros(distro: &str, root: Option<&str>, setup: Option<&str>) -> String {
     match root {
+        None if setup.is_some() => format!(". {}", shell_quote(setup.unwrap_or_default())),
         None => format!(". /opt/ros/{distro}/setup.bash"),
         Some(r) => format!(
             "export CONDA_PREFIX={0} AMENT_PREFIX_PATH={0} CMAKE_PREFIX_PATH={0} ROS_DISTRO={distro} ROS_VERSION=2 ROS_PYTHON_VERSION=3 PATH={0}/bin:\"$PATH\"",
@@ -669,7 +779,7 @@ mod prefix_tests {
             let root = root.display().to_string();
             format!(
                 "{}; {}",
-                source_ros("humble", Some(&root)),
+                source_ros("humble", Some(&root), None),
                 source_overlay(&at(ws), Some(&root))
             )
         };

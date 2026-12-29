@@ -30,6 +30,9 @@ pub struct Distro {
     /// Where it is, when not under `/opt/ros` ([`crate::managed`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    /// The setup file of one that was built from source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub managed: bool,
     pub rmws: Vec<String>,
@@ -109,6 +112,53 @@ pub struct Daemon {
     pub domain: Option<u32>,
 }
 
+/// A running container with ROS in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Contained {
+    #[serde(flatten)]
+    pub container: script::Container,
+    pub distros: Vec<String>,
+    pub nodes: u32,
+}
+
+/// Output of [`script::CONTAINERS`]: the containers, and whether nodes run in
+/// one that cannot be entered.
+pub fn parse_containers(out: &str) -> (Vec<Contained>, bool) {
+    let (mut v, mut engine, mut denied, mut contained) = (vec![], None, false, false);
+    for l in out.lines() {
+        if let Some(e) = l.strip_prefix("engine=") {
+            engine = Some(e.trim().to_string());
+        } else if l.starts_with("denied=") {
+            denied = true;
+        } else if l == "contained=yes" {
+            contained = true;
+        } else if let (Some(c), Some(e)) = (l.strip_prefix("c="), &engine) {
+            let f: Vec<&str> = c.split('|').collect();
+            let [name, network, distros, nodes] = f[..] else {
+                continue;
+            };
+            let container = script::Container {
+                engine: e.clone(),
+                name: name.to_string(),
+                host_network: network == "host",
+            };
+            if container.valid() && v.len() < 15 {
+                v.push(Contained {
+                    container,
+                    distros: distros
+                        .split(',')
+                        .filter(|d| env::valid_distro(d))
+                        .map(str::to_string)
+                        .collect(),
+                    nodes: nodes.trim().parse().unwrap_or(0),
+                });
+            }
+        }
+    }
+    let shut = contained && v.is_empty() || denied && v.is_empty() && contained;
+    (v, shut)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Inspection {
     pub device: String,
@@ -145,11 +195,55 @@ pub struct Inspection {
     pub dds: Vec<DdsConfig>,
     /// How the kernel would reach the peer: interface and source address.
     pub peer_route: Option<(String, Ipv4Addr)>,
+    /// Domains with a DDS program on this machine, whoever runs it, and how
+    /// many sockets listen for discovery there. From its UDP ports.
+    pub domains: BTreeMap<u32, u32>,
+    /// The container all this describes, when it is not the machine itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<script::Container>,
+    /// ROS runs in a container that this account has no access to.
+    pub contained: bool,
+    /// Containers with ROS, when the account may use the engine.
+    pub containers: Vec<Contained>,
     pub notes: Vec<String>,
     pub duration_ms: u64,
 }
 
 impl Inspection {
+    /// The installation its programs use: of two with one name, the one they
+    /// have in their environment.
+    pub fn installation(&self) -> Option<&Distro> {
+        let name = self.distro.as_deref()?;
+        let used = self.effective.prefixes();
+        let of = |d: &&Distro| {
+            let at = d.prefix.clone().or_else(|| {
+                d.setup
+                    .as_ref()?
+                    .strip_suffix("/setup.bash")
+                    .map(Into::into)
+            });
+            at.is_some_and(|a| {
+                used.iter()
+                    .any(|u| *u == a || u.starts_with(&format!("{a}/")))
+            })
+        };
+        let named = || self.distros.iter().filter(|d| d.name == name);
+        named().find(of).or_else(|| named().next())
+    }
+
+    /// Every domain ROS uses there, as far as it can be seen.
+    pub fn domains_in_use(&self) -> Vec<u32> {
+        let nodes = self.processes.iter().filter(|p| p.is_node());
+        let mut v: Vec<u32> = nodes
+            .filter_map(|p| p.env.domain().ok())
+            .map(|d| d.unwrap_or(0))
+            .chain(self.domains.keys().copied())
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
     pub fn effective_domain(&self) -> u32 {
         self.effective.domain().ok().flatten().unwrap_or(0)
     }
@@ -204,6 +298,19 @@ pub enum As {
     Env(RosEnv),
 }
 
+/// The same for a source of data, whose domain the user may have chosen.
+pub fn inspect_source(
+    remote: &dyn Remote,
+    device: &str,
+    peer: Option<Ipv4Addr>,
+    timeout: Duration,
+    domain: Option<u32>,
+) -> Result<Inspection, RemoteError> {
+    let mut ins = facts(remote, device, peer, timeout, As::Found, domain)?;
+    read_dds_files(remote, &mut ins, timeout)?;
+    Ok(ins)
+}
+
 pub fn inspect_as(
     remote: &dyn Remote,
     device: &str,
@@ -211,7 +318,7 @@ pub fn inspect_as(
     timeout: Duration,
     whose: As,
 ) -> Result<Inspection, RemoteError> {
-    let mut ins = facts(remote, device, peer, timeout, whose)?;
+    let mut ins = facts(remote, device, peer, timeout, whose, None)?;
     read_dds_files(remote, &mut ins, timeout)?;
     Ok(ins)
 }
@@ -223,6 +330,7 @@ fn facts(
     peer: Option<Ipv4Addr>,
     timeout: Duration,
     whose: As,
+    wanted: Option<u32>,
 ) -> Result<Inspection, RemoteError> {
     let started = std::time::Instant::now();
     let out = match remote.inspect(peer) {
@@ -264,11 +372,19 @@ fn facts(
             .filter(|e| e.distro().is_some() && e.get("AMENT_PREFIX_PATH").is_some()),
         As::Found => None,
     };
+    let nodes: Vec<RosProcess> = match wanted {
+        Some(d) => {
+            let of = |p: &RosProcess| p.env.domain().is_ok_and(|x| x.unwrap_or(0) == d);
+            nodes.into_iter().filter(of).collect()
+        }
+        None => nodes,
+    };
     let found = match whose {
         Some(e) => Some((e, EnvSource::Session, true)),
         None => env::consensus(&nodes).map(|(e, agree)| (e, EnvSource::RunningNodes, agree)),
     };
-    let (effective, effective_source, processes_agree) = match found {
+    let domains = parse_ports(&get("ports"));
+    let (mut effective, mut effective_source, processes_agree) = match found {
         Some(x) => x,
         None if !shell.lines.is_empty() || !shell.sourced.is_empty() => {
             (shell.env(), EnvSource::ShellFiles, true)
@@ -278,6 +394,26 @@ fn facts(
         }
         None => (RosEnv::default(), EnvSource::Defaults, true),
     };
+    let own_domain = effective.domain().ok().flatten().unwrap_or(0);
+    if let Some(d) = wanted.filter(|_| effective_source != EnvSource::RunningNodes) {
+        effective.vars.insert("ROS_DOMAIN_ID".into(), d.to_string());
+        effective_source = EnvSource::Chosen;
+    } else if !own
+        && !matches!(effective_source, EnvSource::RunningNodes)
+        && wanted.is_none()
+        && !domains.is_empty()
+        && !domains.contains_key(&own_domain)
+    {
+        // Programs that this account cannot look into, a system service or a
+        // container, run in a domain its files do not name. Their ports do.
+        let busiest = domains
+            .iter()
+            .max_by_key(|(d, n)| (**n, std::cmp::Reverse(**d)));
+        if let Some((d, _)) = busiest {
+            effective.vars.insert("ROS_DOMAIN_ID".into(), d.to_string());
+            effective_source = EnvSource::Ports;
+        }
+    }
     if effective_source == EnvSource::ShellFiles && shell.approximate() {
         notes.push("Some shell settings are conditional or computed; LabLink reads startup files without running them, so their values are approximate.".into());
     }
@@ -338,6 +474,10 @@ fn facts(
         daemons,
         dds: Vec::new(),
         peer_route: parse_route_src(&get("peer_route")),
+        domains,
+        container: None,
+        contained: false,
+        containers: vec![],
         notes,
         duration_ms: 0,
     };
@@ -408,6 +548,33 @@ fn read_dds_files(
     Ok(())
 }
 
+/// `<port> <sockets>` lines to domains. A participant listens on its domain's
+/// port 7400 + 250 * domain. From 32768 on the system gives such ports to any
+/// program that asks for one, so there one alone means nothing: several
+/// sockets have it (participants share it), or the ports beside it are used.
+pub fn parse_ports(lines: &[String]) -> BTreeMap<u32, u32> {
+    let ports: BTreeMap<u32, u32> = lines
+        .iter()
+        .filter_map(|l| {
+            let (p, n) = l.trim().split_once(' ')?;
+            Some((p.parse().ok()?, n.parse().ok()?))
+        })
+        .collect();
+    let used = |p: u32| ports.contains_key(&p);
+    ports
+        .iter()
+        .filter(|(p, _)| **p >= 7400 && (**p - 7400) % 250 == 0)
+        .filter(|(p, n)| {
+            let first = **p + 10;
+            **p < 32_768
+                || **n > 1
+                || (0..60).any(|i| used(first + 2 * i) && used(first + 2 * i + 1))
+        })
+        .map(|(p, n)| ((p - 7400) / 250, *n))
+        .filter(|(d, _)| *d <= 232)
+        .collect()
+}
+
 fn kv(lines: &[String]) -> BTreeMap<String, String> {
     lines
         .iter()
@@ -442,6 +609,7 @@ pub fn parse_distros(lines: &[String]) -> Vec<Distro> {
                     name: name.to_string(),
                     ros2_cli: ros2.trim() == "yes",
                     prefix: None,
+                    setup: None,
                     managed: false,
                     rmws: vec![],
                     packages: BTreeMap::new(),
@@ -450,6 +618,10 @@ pub fn parse_distros(lines: &[String]) -> Vec<Distro> {
         } else if let Some(p) = l.trim().strip_prefix("prefix=") {
             if let Some(d) = out.last_mut().filter(|_| crate::managed::valid_prefix(p)) {
                 d.prefix = Some(p.to_string());
+            }
+        } else if let Some(p) = l.trim().strip_prefix("setup=") {
+            if let Some(d) = out.last_mut().filter(|_| env::valid_path(p)) {
+                d.setup = Some(p.to_string());
             }
         } else if l.trim() == "managed=yes" {
             if let Some(d) = out.last_mut() {

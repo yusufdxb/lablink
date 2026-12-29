@@ -8,7 +8,7 @@ C = json.loads(sys.argv[1])
 R = {"stage": "import", "small_rx": 0, "big_rx": 0, "peer_got_small": False,
      "peer_got_big": False, "matched_ms": None, "first_rx_ms": None, "nodes": [], "topics": [],
      "watched": [], "error": None, "self_rx": None, "saw_pub": False,
-     "saw_sub": False, "rtt_us": None, "announced": []}
+     "saw_sub": False, "rtt_us": None, "announced": [], "live": []}
 
 LOCAL = """
 import sys, time, rclpy
@@ -279,6 +279,60 @@ try:
         while time.monotonic() < end and not all(
                 w["received"] or w["error"] for w in R["watched"]):
             ex.spin_once(timeout_sec=0.1)
+
+    # The robot's own data. Test messages show that the way is open; only this
+    # shows that there is something on it. Both ends listen to the same few
+    # topics, small ones first, and stop at the first message.
+    R["stage"] = "live"
+    BIG = ("Image", "PointCloud", "Grid", "Map", "Mesh", "Marker", "Depth", "Tensor")
+    FIRST = ("Clock", "LaserScan", "Imu", "Odometry", "JointState", "TFMessage", "BatteryState", "String")
+
+    def listenable():
+        out = []
+        for name, types in node.get_topic_names_and_types():
+            t = types[0] if len(types) == 1 else ""
+            if (name.startswith("/lablink_probe_") or "/_" in name or not t
+                    or name in ("/rosout", "/parameter_events") or name in C.get("send", [])):
+                continue
+            infos = [i for i in node.get_publishers_info_by_topic(name) if not i.node_name.startswith("_lablink_probe_")]
+            if infos:
+                short = t.split("/")[-1]
+                rank = FIRST.index(short) if short in FIRST else 50 + 50 * any(b in short for b in BIG)
+                out.append((rank, name, t, infos))
+        return sorted(out, key=lambda x: x[:2])
+
+    if R["small_rx"]:
+        from rosidl_runtime_py.utilities import get_message
+        ears2, end = {}, time.monotonic() + float(C["live_s"])
+        looked = 0.0
+        while time.monotonic() < end and not any(w["received"] for w in R["live"]):
+            # Offers of a relay and the graph come a little later.
+            if len(ears2) < 4 and time.monotonic() - looked > 0.25:
+                looked = time.monotonic()
+                for _, name, t, infos in listenable()[:4]:
+                    if name in ears2 or len(ears2) >= 4:
+                        continue
+                    w = {"topic": name, "type": t, "received": 0, "publishers": len(infos), "error": None}
+                    ears2[name] = None
+                    R["live"].append(w)
+                    try:
+                        be = any(qos_view(i.qos_profile)["reliability"] == "BEST_EFFORT" for i in infos)
+                        tl = all(qos_view(i.qos_profile)["durability"] == "TRANSIENT_LOCAL" for i in infos)
+                        ears2[name] = node.create_subscription(
+                            get_message(t), name, lambda _m, w=w: w.__setitem__("received", w["received"] + 1),
+                            QoSProfile(depth=5, history=HistoryPolicy.KEEP_LAST,
+                                       reliability=ReliabilityPolicy.BEST_EFFORT if be else ReliabilityPolicy.RELIABLE,
+                                       durability=DurabilityPolicy.TRANSIENT_LOCAL if tl else DurabilityPolicy.VOLATILE), raw=True)
+                    except Exception as e:
+                        w["error"] = "missing-type"
+                        w["detail"] = str(e)[:200]
+            ex.spin_once(timeout_sec=0.05)
+        if C["side"] == "robot":
+            # The other end may need this one to go on publishing nothing at
+            # all: how often a topic really speaks shows a little later.
+            more = time.monotonic() + 0.4
+            while time.monotonic() < more:
+                ex.spin_once(timeout_sec=0.05)
 
     R["stage"] = "graph"
     try:

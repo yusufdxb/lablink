@@ -210,6 +210,9 @@ pub struct Flow {
     pub large: bool,
     /// Median round trip of small test messages, both programs included.
     pub rtt_us: Option<u64>,
+    /// A message of the robot's own topics arrived too.
+    #[serde(default)]
+    pub live: bool,
 }
 
 /// One connection as every client shows it.

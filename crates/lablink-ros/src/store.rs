@@ -226,6 +226,9 @@ pub struct Profile {
     /// What a relay leaves out to save bandwidth.
     #[serde(default)]
     pub shape: Shape,
+    /// Which of the ROS systems on that machine is meant, when the user said.
+    #[serde(default, skip_serializing_if = "Chosen::is_empty")]
+    pub source: Chosen,
     /// Use a relay although ROS could connect directly.
     #[serde(default)]
     pub prefer_relay: bool,
@@ -281,6 +284,7 @@ impl Profile {
             watch: vec![],
             send: vec![],
             shape: Shape::default(),
+            source: Chosen::default(),
             prefer_relay: false,
             mode: None,
             native: None,
@@ -451,6 +455,23 @@ impl Profile {
     pub fn is_fresh(&self, now: u64) -> bool {
         self.checked_ms
             .is_some_and(|t| now.saturating_sub(t) <= FRESH_MS)
+    }
+}
+
+/// One machine can run several ROS systems: in containers, or in domains of
+/// their own. Empty: LabLink takes the one that most of its nodes belong to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chosen {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<u32>,
+}
+
+impl Chosen {
+    pub fn is_empty(&self) -> bool {
+        self.container.is_none() && self.domain.is_none()
     }
 }
 

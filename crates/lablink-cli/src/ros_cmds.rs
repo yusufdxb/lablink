@@ -63,6 +63,21 @@ fn duration(s: &str) -> Result<Duration, String> {
     }
 }
 
+/// `--domain`: a number, or whatever most nodes use.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Wanted {
+    Auto,
+    Domain(u32),
+}
+
+fn domain(s: &str) -> Result<Wanted, String> {
+    match s.parse::<u32>() {
+        _ if s == "auto" => Ok(Wanted::Auto),
+        Ok(d) if d <= 232 => Ok(Wanted::Domain(d)),
+        _ => Err("a ROS domain is a number from 0 to 232, or `auto`".into()),
+    }
+}
+
 /// When a permission given now for `d` ends.
 fn until(d: Option<Duration>) -> Option<u64> {
     d.map(|d| now_ms() + d.as_millis() as u64)
@@ -113,8 +128,17 @@ pub enum RosAction {
         /// SSH. auto: the best of these. It never changes to another one by itself.
         #[arg(long, value_parser = mode, conflicts_with = "via", value_name = "dds|direct|relay|auto")]
         mode: Option<Mode>,
+        /// The ROS system in this container on the device (docker or podman; the login there
+        /// must be allowed to use it). `none`: the device's own. Stored. Needed only when
+        /// LabLink does not find the right one by itself.
+        #[arg(long, value_name = "NAME")]
+        container: Option<String>,
+        /// The ROS domain to connect to, when the device runs ROS in several. `auto`: the one
+        /// most of its nodes use. Stored.
+        #[arg(long, value_parser = domain, value_name = "N|auto")]
+        domain: Option<Wanted>,
         /// Show the DDS configuration that would be tried, and change nothing.
-        #[arg(long, conflicts_with_all = ["allow", "topics", "send", "rates", "jpeg", "via", "mode", "overlays"])]
+        #[arg(long, conflicts_with_all = ["allow", "topics", "send", "rates", "jpeg", "via", "mode", "overlays", "container", "domain"])]
         preview: bool,
         /// setup.bash of a workspace with extra message packages (repeatable; replaces the stored list).
         #[arg(long = "overlay", value_name = "PATH")]
@@ -379,7 +403,7 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
             eprintln!("  {}...", p(m));
         }
     };
-    let robot = SshRemote { client };
+    let robot = SshRemote::new(client);
     let engine = Engine {
         here: &LocalHost,
         robot: &robot,
@@ -401,6 +425,8 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
             jpeg,
             via,
             mode,
+            container,
+            domain,
             preview,
             overlays,
             json,
@@ -430,6 +456,8 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                 || !jpeg.is_empty()
                 || via.is_some()
                 || mode.is_some()
+                || container.is_some()
+                || domain.is_some()
             {
                 let bad = |m| Fail::new(exit::USAGE, "bad_request", m);
                 engine
@@ -454,6 +482,17 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                         if mode.is_some() {
                             p.mode = mode;
                             p.prefer_relay = false;
+                        }
+                        if let Some(c) = &container {
+                            if !lablink_ros::script::Container::valid_name(c) {
+                                return Err(format!("'{c}' is not the name of a container"));
+                            }
+                            p.source.container = Some(c.clone()).filter(|c| c != "none");
+                        }
+                        match domain {
+                            Some(Wanted::Domain(d)) => p.source.domain = Some(d),
+                            Some(Wanted::Auto) => p.source.domain = None,
+                            None => {}
                         }
                         if !topics.is_empty() {
                             p.watch = topics.clone();

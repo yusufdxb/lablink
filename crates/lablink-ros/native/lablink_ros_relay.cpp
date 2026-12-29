@@ -15,6 +15,7 @@
 #include <rclcpp/typesupport_helpers.hpp>
 #include <rclcpp/version.h>
 #include <rmw/rmw.h>
+#include <rosidl_typesupport_introspection_cpp/field_types.hpp>
 #include <rosidl_typesupport_introspection_cpp/identifier.hpp>
 #include <rosidl_typesupport_introspection_cpp/message_introspection.hpp>
 
@@ -779,6 +780,56 @@ class Recoder {
   const rosidl_typesupport_introspection_cpp::MessageMembers* m_ = nullptr;
 };
 
+namespace intro = rosidl_typesupport_introspection_cpp;
+
+/// How the messages of a type are laid out: every field's name, type and size,
+/// inside its nested types too. Two ends that agree on it read each other's
+/// messages, whatever their distributions. The same words as in relay.py.
+void layout_of(const intro::MessageMembers* m, std::string& out, int depth) {
+  out += "{";
+  for (uint32_t i = 0; m && depth < 20 && out.size() < 200000 && i < m->member_count_; ++i) {
+    const auto& f = m->members_[i];
+    if (std::strcmp(f.name_, "structure_needs_at_least_one_member") == 0) continue;
+    out += std::string(f.name_) + ":";
+    if (f.type_id_ == intro::ROS_TYPE_MESSAGE) {
+      layout_of(f.members_ ? static_cast<const intro::MessageMembers*>(f.members_->data) : nullptr, out, depth + 1);
+    } else {
+      out += std::to_string(static_cast<int>(f.type_id_));
+    }
+    if (f.string_upper_bound_ > 0) out += "<" + std::to_string(f.string_upper_bound_);
+    if (f.is_array_) out += "[" + std::string(f.is_upper_bound_ ? "<" : "") + std::to_string(f.array_size_) + "]";
+    out += ";";
+  }
+  out += "}";
+}
+
+/// Of `type`, as 16 hex digits; empty when it cannot be told.
+std::string layout(const std::string& type) {
+  static std::map<std::string, std::pair<std::shared_ptr<rcpputils::SharedLibrary>, std::string>> known;
+  auto it = known.find(type);
+  if (it != known.end()) return it->second.second;
+  std::string hex;
+  std::shared_ptr<rcpputils::SharedLibrary> lib;
+  try {
+    lib = rclcpp::get_typesupport_library(type, "rosidl_typesupport_introspection_cpp");
+#if RCLCPP_VERSION_GTE(28, 0, 0)
+    auto* t = rclcpp::get_message_typesupport_handle(type, "rosidl_typesupport_introspection_cpp", *lib);
+#else
+    auto* t = rclcpp::get_typesupport_handle(type, "rosidl_typesupport_introspection_cpp", *lib);
+#endif
+    std::string s;
+    layout_of(static_cast<const intro::MessageMembers*>(t->data), s, 0);
+    uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : s) h = (h ^ c) * 1099511628211ULL;
+    char b[17];
+    std::snprintf(b, sizeof(b), "%016llx", static_cast<unsigned long long>(h));
+    hex = b;
+  } catch (const std::exception&) {
+  }
+  known[type] = {lib, hex};
+  return hex;
+}
+
 bool is_probe_topic(const std::string& name, bool to_robot) {
   const std::string prefix = "/lablink_probe_";
   if (name.rfind(prefix, 0) != 0) return false;
@@ -1273,6 +1324,11 @@ int main(int argc, char** argv) {
     std::printf("lablink-ros-relay ok\n");
     return 0;
   }
+  // For tests: what the two relay programs must agree on.
+  if (argc > 2 && std::strcmp(argv[1], "--layout") == 0) {
+    for (int i = 2; i < argc; ++i) std::printf("%s %s\n", argv[i], layout(argv[i]).c_str());
+    return 0;
+  }
   // A session that broke is an error of write(), not the end: the last count
   // has still to be said.
   signal(SIGPIPE, SIG_IGN);
@@ -1356,7 +1412,7 @@ int main(int argc, char** argv) {
   std::unordered_map<uint32_t, ImportEntry> imports;
   std::unordered_map<uint32_t, ChunkBuf> chunks;
   std::deque<std::pair<double, rclcpp::GenericPublisher::SharedPtr>> leaving;  // until when
-  std::set<std::string> conflicts, skipped;
+  std::set<std::string> conflicts, skipped, differs;
   std::string peer_runtime, said_missing;
   Json remote, theirs;  // the robot's report, and the types it cannot load
   Stalls stalls;
@@ -1609,7 +1665,7 @@ int main(int argc, char** argv) {
         tx.on_ack(tot, dn, ref);
       } else if (kind == OFFER) {
         Json o;
-        if (!JsonParser::parse(std::string(b.begin(), b.end()), o) || o.arr.size() != 5 || o.arr[0].kind != Json::NUM) continue;
+        if (!JsonParser::parse(std::string(b.begin(), b.end()), o) || o.arr.size() < 5 || o.arr[0].kind != Json::NUM) continue;
         uint32_t id = static_cast<uint32_t>(o.arr[0].whole());
         const std::string &name = o.arr[1].str, &ty = o.arr[2].str;
         bool be = o.arr[3].truth(), tl = o.arr[4].truth();
@@ -1618,6 +1674,13 @@ int main(int argc, char** argv) {
         if (known || imports.size() >= MAX_TOPICS || imports.count(id) || !valid_name(name) || !valid_type(ty) ||
             !is_carried(name, !here, send_set)) {
           continue;
+        }
+        if (o.arr.size() > 5 && !o.arr[5].str.empty()) {
+          auto ours = layout(ty);
+          if (!ours.empty() && ours != o.arr[5].str) {
+            if (differs.size() < 50) differs.insert(ty);
+            continue;
+          }
         }
         try {
           auto pub = node->create_generic_publisher(name, ty, make_qos(be, tl, 10));
@@ -1798,7 +1861,7 @@ int main(int argc, char** argv) {
       offers[kv.first] = {id, kv.second, be, tl, nullptr, nullptr, 0};
       std::ostringstream os;
       os << "[" << id << ",\"" << kv.first << "\",\"" << kv.second << "\","
-         << (be ? "true" : "false") << "," << (tl ? "true" : "false") << "]";
+         << (be ? "true" : "false") << "," << (tl ? "true" : "false") << ",\"" << layout(kv.second) << "\"]";
       auto s = os.str();
       tx.offer(std::vector<uint8_t>(s.begin(), s.end()));
     }
@@ -1852,7 +1915,10 @@ int main(int argc, char** argv) {
     uint64_t known = st.confirmed + st.lost + st.refused;
     uint64_t unwanted = std::min(far("unwanted"), gaps_count);
     uint64_t link = std::max(far("dropped"), gaps_count - unwanted);
-    std::vector<std::string> open, missing, problems;
+    std::vector<std::string> open, missing, problems, other(differs.begin(), differs.end());
+    for (const auto& x : remote.at("differs").arr) {
+      if (valid_type(x.str) && !differs.count(x.str)) other.push_back(x.str);
+    }
     if (auto u = uncounted(t); !u.empty()) open.push_back("here: " + u);
     if (auto& u = remote.at("uncounted").str; !u.empty()) open.push_back("robot: " + u.substr(0, 200));
     if (!no_memory.empty()) {
@@ -1883,7 +1949,7 @@ int main(int argc, char** argv) {
       << ",\"thinned\":" << far("thinned") << ",\"unsupported\":" << list(problems, 3)
       << ",\"dropped_by\":" << named(remote.at("dropped_by")) << ",\"traffic_bps\":" << named(remote.at("traffic_bps"))
       << ",\"missing_types\":" << list(skipped, 10) << ",\"missing_on_robot\":" << list(missing, 10)
-      << ",\"conflicts\":" << list(conflicts, 10) << "}\n";
+      << ",\"different_types\":" << list(other, 10) << ",\"conflicts\":" << list(conflicts, 10) << "}\n";
     std::fputs(o.str().c_str(), stderr);
     std::fflush(stderr);
     was_late = late_count;
@@ -1921,7 +1987,7 @@ int main(int argc, char** argv) {
                     json_str(uncounted(t)) + ",\"open\":" + std::to_string(waiting) + ",\"lost\":" + std::to_string(t.lost()) + ",\"unsure\":" + std::to_string(t.unsure) +
                     ",\"delayed\":0,\"reordered\":" + std::to_string(t.reordered) + ",\"doubled\":" + std::to_string(t.doubled) + ",\"problems\":[" +
                     (now - busy_at < 60 ? json_str("messages were lost before LabLink could read them: that computer is too busy at times, or its own network loses them") : "") +
-                    "]}";
+                    "],\"differs\":" + list(differs, 10) + "}";
     if (s.size() <= 4096) tx.put_control(LOAD, std::vector<uint8_t>(s.begin(), s.end()));
     std::string m = list(skipped, 10);
     if (m != said_missing && m.size() <= 4096) {

@@ -117,6 +117,10 @@ pub struct EnvSpec {
     /// computer joins them instead of announcing itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_server: Option<String>,
+    /// ROS built from source on this computer: its `setup.bash`. With
+    /// [`Runtime::Native`], instead of `/opt/ros/<distro>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
 }
 
 /// `ROS_DISCOVERY_SERVER`: server `i` is the i-th entry, an empty one is
@@ -309,6 +313,7 @@ impl EnvSpec {
             return QueryEnv {
                 domain: Some(self.domain),
                 root: self.runtime.root().map(str::to_string),
+                setup: self.setup.clone(),
                 rmw: Some(self.rmw.clone()),
                 // The profile says it all; ROS shall not add to it.
                 range: (!humble).then(|| "SYSTEM_DEFAULT".into()),
@@ -323,6 +328,7 @@ impl EnvSpec {
         }
         QueryEnv {
             root: self.runtime.root().map(str::to_string),
+            setup: self.setup.clone(),
             domain: Some(self.domain),
             rmw: Some(self.rmw.clone()),
             cyclone_uri: self.cyclone().then(|| self.cyclone_xml()),
@@ -363,7 +369,7 @@ impl EnvSpec {
         let mut sh = format!(
             "# Managed by LabLink for one ROS connection; rewritten on every repair.\n# {}\n{UNSET}\n{}\n",
             self.describe(),
-            crate::script::source_ros(&self.distro, self.runtime.root())
+            crate::script::source_ros(&self.distro, self.runtime.root(), self.setup.as_deref())
         );
         if self.runtime.root().is_some() {
             sh.push_str("unset DYLD_LIBRARY_PATH\n");
@@ -543,6 +549,7 @@ pub(crate) mod tests {
             overlays: vec![],
             relay: false,
             discovery_server: None,
+            setup: None,
         }
     }
 

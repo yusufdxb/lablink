@@ -103,7 +103,7 @@ pub fn execute(socket: &Path, cmd: Cmd, send: &(dyn Fn(Event) + Sync)) {
     let step = |m: &str| send(Event::Step(m.to_string()));
     let engine = Engine {
         here: &LocalHost,
-        robot: &SshRemote { client: &client },
+        robot: &SshRemote::new(&client),
         relay: &SshRelay { client: &client },
         unattended: false,
         store: &store,

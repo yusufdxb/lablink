@@ -30,6 +30,8 @@ pub const DELIVERY_S: u32 = 12;
 const EXCHANGE_S: u32 = 6;
 /// Seconds to see whether ROS works on one machine alone, after a failure.
 const LOCAL_S: u32 = 10;
+/// Seconds to hear a message of the robot's own topics. It ends with the first.
+const LIVE_S: u32 = 4;
 const NET_S: u32 = 3;
 /// Larger than one datagram: shows whether fragments survive the path.
 const BIG: u32 = 60_000;
@@ -305,6 +307,8 @@ pub struct DeliverySide {
     pub nodes: Vec<String>,
     pub topics: Vec<Topic>,
     pub watched: Vec<Watched>,
+    /// Topics of the robot's own that were listened to for a moment.
+    pub live: Vec<Watched>,
     pub graph_error: Option<String>,
     pub error: Option<String>,
     /// Messages between a publisher and a subscriber on this machine alone.
@@ -353,6 +357,36 @@ pub struct Delivery {
     pub expected: Vec<String>,
 }
 
+/// What was heard of the robot's own topics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Live {
+    /// A message of this topic arrived here.
+    Arrives(String),
+    /// Messages of this topic were heard on the robot, none arrived here.
+    Lost(String),
+    /// These topics have publishers, but nobody heard a message.
+    Silent(Vec<String>),
+    /// Nothing is published there.
+    Nothing,
+}
+
+impl Live {
+    /// For a person.
+    pub fn describe(&self) -> String {
+        match self {
+            Live::Arrives(t) => format!("live data arrives ({t})"),
+            Live::Lost(t) => format!("{t} speaks on the robot and does not arrive here"),
+            Live::Silent(t) => format!(
+                "only test messages so far: {} did not send anything in the last seconds",
+                t.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+            ),
+            Live::Nothing => {
+                "only test messages so far: nothing publishes a topic there yet".into()
+            }
+        }
+    }
+}
+
 impl Delivery {
     pub fn to_here(&self) -> bool {
         self.here.small_rx > 0
@@ -370,6 +404,44 @@ impl Delivery {
             to_robot: self.to_robot(),
             large: self.large(),
             rtt_us: self.here.rtt_us.or(self.robot.rtt_us),
+            live: matches!(self.live(), Live::Arrives(_)),
+        }
+    }
+    /// Whether the robot's own data arrives.
+    pub fn live(&self) -> Live {
+        let heard = |s: &DeliverySide| {
+            s.live
+                .iter()
+                .find(|w| w.received > 0)
+                .map(|w| w.topic.clone())
+        };
+        if let Some(t) = heard(&self.here) {
+            return Live::Arrives(t);
+        }
+        // Heard there while this computer listened to the same topic.
+        let lost = self.robot.live.iter().find(|r| {
+            r.received > 1
+                && self
+                    .here
+                    .live
+                    .iter()
+                    .any(|h| h.topic == r.topic && h.error.is_none())
+        });
+        if let Some(r) = lost {
+            return Live::Lost(r.topic.clone());
+        }
+        let known: Vec<String> = self
+            .robot
+            .live
+            .iter()
+            .chain(&self.here.live)
+            .map(|w| w.topic.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        match known.is_empty() {
+            true => Live::Nothing,
+            false => Live::Silent(known),
         }
     }
     pub fn both_ways(&self) -> bool {
@@ -435,6 +507,8 @@ pub struct DeliveryPlan<'a> {
     pub here: HereEnv<'a>,
     pub robot: &'a QueryEnv,
     pub watch: &'a [String],
+    /// Topics that go to the robot: no data of its own.
+    pub send: &'a [String],
     /// Names of nodes known to run on the robot.
     pub expected: Vec<String>,
     /// Seconds to keep listening after messages passed, for the graph.
@@ -470,11 +544,11 @@ pub fn run_delivery(
                "tx": format!("/lablink_probe_{hex}_{tx}"),
                "rx": format!("/lablink_probe_{hex}_{rx}"),
                "tx_nonce": tn, "rx_nonce": rn, "big": BIG, "duration": DELIVERY_S, "exchange": EXCHANGE_S,
-               "settle": p.settle, "watch": watch, "watch_s": 6,
+               "settle": p.settle, "live_s": LIVE_S, "send": p.send, "watch": watch, "watch_s": 6,
                "spdp_port": port_range(p.domain).0, "join": join,
                "relay": matches!(&p.here, HereEnv::Managed(s, _) if s.relay)})
     };
-    let limit = DELIVERY_S + EXCHANGE_S + LOCAL_S + 18;
+    let limit = DELIVERY_S + EXCHANGE_S + LOCAL_S + LIVE_S + 18;
     let ca = cfg(
         "here",
         "to_robot",
@@ -513,6 +587,7 @@ pub fn run_delivery(
         s.nodes.truncate(300);
         s.topics.truncate(300);
         s.announced.truncate(100);
+        s.live.truncate(4);
         s.announced
             .iter_mut()
             .for_each(|a| a.addresses.truncate(16));

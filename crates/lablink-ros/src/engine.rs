@@ -293,18 +293,30 @@ impl Engine<'_> {
     /// SSH host-key verification and full ROS environment inspection.
     fn facts_with(&self, at: &Located, whose: As, probe_net: bool) -> Result<Facts, RemoteError> {
         self.say("Reading the ROS setup of both machines");
+        self.robot.enter(None);
+        let want = self
+            .store
+            .load(&at.id)
+            .ok()
+            .flatten()
+            .map(|p| p.source)
+            .unwrap_or_default();
+        let source = |back| {
+            let host =
+                inspect::inspect_source(self.robot, &at.id, back, INSPECT_LIMIT, want.domain)?;
+            self.source(at, &want, host, back)
+        };
         let (here, robot) = if probe_net {
             let here =
                 inspect::inspect_as(self.here, "this computer", at.ip, INSPECT_LIMIT, whose)?;
             let back = here.peer_route.as_ref().map(|(_, a)| *a);
-            let robot = inspect::inspect(self.robot, &at.id, back, INSPECT_LIMIT)?;
-            (here, robot)
+            (here, source(back)?)
         } else {
             std::thread::scope(|s| {
                 let h = s.spawn(|| {
                     inspect::inspect_as(self.here, "this computer", at.ip, INSPECT_LIMIT, whose)
                 });
-                let r = inspect::inspect(self.robot, &at.id, None, INSPECT_LIMIT);
+                let r = source(None);
                 let here = h.join().unwrap_or_else(|_| {
                     Err(RemoteError::Failed(
                         "local inspection thread panicked".into(),
@@ -314,7 +326,11 @@ impl Engine<'_> {
                 Ok::<_, RemoteError>((here, robot))
             })?
         };
-        let paths = if at.via_gateway {
+        // A container with a network of its own is reached like a machine
+        // behind a gateway: through the session, not by DDS.
+        let via_gateway =
+            at.via_gateway || robot.container.as_ref().is_some_and(|c| !c.host_network);
+        let paths = if via_gateway {
             vec![]
         } else {
             diagnose::paths(&here, &robot, at.ip)
@@ -325,7 +341,7 @@ impl Engine<'_> {
             here,
             robot,
             robot_ip: at.ip,
-            via_gateway: at.via_gateway,
+            via_gateway,
             net: None,
             net_error: None,
             // The unit tests simulate the network: not this Mac's permission.
@@ -366,6 +382,83 @@ impl Engine<'_> {
             }
         }
         Ok(f)
+    }
+
+    /// The ROS system on that machine that is meant: its own, or one in a
+    /// container there. From then on the engine works inside.
+    fn source(
+        &self,
+        at: &Located,
+        want: &crate::store::Chosen,
+        host: inspect::Inspection,
+        back: Option<Ipv4Addr>,
+    ) -> Result<inspect::Inspection, RemoteError> {
+        let nodes = host.effective_source == crate::env::EnvSource::RunningNodes;
+        let usable = host
+            .distro
+            .as_ref()
+            .is_some_and(|d| host.distros.iter().any(|x| x.name == *d));
+        if want.container.is_none() && nodes && usable {
+            return Ok(host);
+        }
+        let out = self
+            .robot
+            .run(&at.id, crate::script::CONTAINERS, INSPECT_LIMIT)?;
+        let (found, contained) = inspect::parse_containers(&out);
+        let mut host = host;
+        host.contained = contained;
+        host.containers = found.clone();
+        let chosen = match &want.container {
+            Some(n) => match found.iter().find(|c| c.container.name == *n) {
+                Some(c) => Some(c),
+                None => {
+                    return Err(RemoteError::Failed(format!(
+                        "no running container '{n}' with ROS 2 on {}{}; `--container none` stops asking for it",
+                        at.id,
+                        match found.is_empty() {
+                            true => String::new(),
+                            false => format!(
+                                " (there are {})",
+                                found.iter().map(|c| c.container.name.as_str()).collect::<Vec<_>>().join(", ")
+                            ),
+                        }
+                    )))
+                }
+            },
+            None => {
+                let busy: Vec<_> = found.iter().filter(|c| c.nodes > 0).collect();
+                match (&busy[..], &found[..]) {
+                    ([one], _) => Some(*one),
+                    // Nothing says which: the machine's own ROS, if any.
+                    ([], [one]) if !usable => Some(one),
+                    _ => None,
+                }
+            }
+        };
+        let Some(c) = chosen.map(|c| c.container.clone()) else {
+            return Ok(host);
+        };
+        self.say(&format!(
+            "Reading the ROS setup in the container {}",
+            c.name
+        ));
+        self.robot.enter(Some(&c));
+        let mut ins =
+            inspect::inspect_source(self.robot, &at.id, back, INSPECT_LIMIT, want.domain)?;
+        if c.host_network {
+            // The same network, and the machine has the tools to describe it.
+            ins.links = host.links;
+            ins.addresses = host.addresses;
+            ins.routes = host.routes;
+            ins.multicast_route = host.multicast_route;
+            ins.ip_tool = host.ip_tool;
+            ins.firewall = host.firewall;
+            ins.udp_buffer = host.udp_buffer;
+            ins.peer_route = host.peer_route;
+        }
+        ins.containers = host.containers;
+        ins.container = Some(c);
+        Ok(ins)
     }
 
     fn containers(&self, distro: &str) -> Containers {
@@ -419,6 +512,13 @@ impl Engine<'_> {
             here,
             robot,
             watch,
+            send: &self
+                .store
+                .load(&f.device)
+                .ok()
+                .flatten()
+                .map(|p| p.send)
+                .unwrap_or_default(),
             expected: f
                 .robot
                 .processes
@@ -500,6 +600,10 @@ impl Engine<'_> {
         // Node names do not cross a relay.
         let same = !spec.relay && f.robot_distro() == Some(spec.distro.as_str());
         let mut causes = diagnose::delivery_causes(f, same, &d, defs.as_ref().map(|(a, b)| (a, b)));
+        if spec.relay {
+            // Its two ends compare the types they carry themselves, below.
+            causes.retain(|c| c.code != Code::TypeDefinitionMismatch);
+        }
         if spec.relay || t.restart {
             causes.retain(|c| c.code != Code::GraphHidden);
         }
@@ -589,8 +693,10 @@ impl Engine<'_> {
             } else {
                 State::Limited
             },
-            summary: "your current ROS environment reaches the robot; LabLink manages nothing"
-                .into(),
+            summary: format!(
+                "your current ROS environment reaches the robot; LabLink manages nothing; {}",
+                d.as_ref().map(|d| d.live().describe()).unwrap_or_default()
+            ),
             limits,
         };
         (j, c, d)
@@ -680,7 +786,8 @@ impl Engine<'_> {
             // The robot may run another distribution by now, and a
             // permission for one run does not cover later ones.
             (Some(s), _)
-                if f.robot_distro() != Some(s.distro.as_str())
+                if !s.relay
+                    && f.robot_distro() != Some(s.distro.as_str())
                     && !p.policy.granted(now_ms()).contains(&Permission::CrossDistro) =>
             {
                 Judged {
@@ -1064,7 +1171,9 @@ impl Engine<'_> {
                 .iter()
                 .filter(|a| a.result != AttemptResult::NotAllowed)
                 .count();
-            if self.cancelled() {
+            // Another transport was asked for meanwhile: what is left is not
+            // wanted any more, and the report says what was tried.
+            if self.cancelled() || i > 0 && self.still_wanted(p, c.spec.relay).is_err() {
                 break;
             }
             if tried >= MAX_ATTEMPTS && !c.spec.relay {
@@ -2484,6 +2593,7 @@ fn own_env(f: &Facts) -> Option<QueryEnv> {
         .iter()
         .find(|x| x.name == d)
         .and_then(|x| x.prefix.clone());
+    q.setup = f.here.installation().and_then(|x| x.setup.clone());
     q.super_client = f
         .here
         .effective
@@ -2663,9 +2773,10 @@ fn judge(
         },
         limits,
         summary: format!(
-            "messages pass in both directions to {} ({}; {nodes} robot node(s))",
+            "messages pass in both directions to {} ({}; {nodes} robot node(s)); {}",
             f.device,
-            spec.describe()
+            spec.describe(),
+            d.live().describe()
         ),
     }
 }

@@ -139,6 +139,11 @@ pub enum EnvSource {
     Session,
     /// Nothing set: ROS defaults.
     Defaults,
+    /// The domain is that of the DDS programs whose ports are open there; the
+    /// account cannot read their settings.
+    Ports,
+    /// The user named the domain.
+    Chosen,
 }
 
 impl EnvSource {
@@ -148,6 +153,8 @@ impl EnvSource {
             EnvSource::ShellFiles => "shell startup files",
             EnvSource::Session => "environment of the session",
             EnvSource::Defaults => "ROS defaults",
+            EnvSource::Ports => "open DDS ports",
+            EnvSource::Chosen => "your choice",
         }
     }
 }

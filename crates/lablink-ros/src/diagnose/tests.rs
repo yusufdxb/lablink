@@ -22,6 +22,10 @@ fn addr(i: &str, net: &str) -> Addr {
 
 fn machine(name: &str, ip: &str, distro: &str) -> Inspection {
     let mut i = Inspection {
+        domains: Default::default(),
+        container: None,
+        contained: false,
+        containers: vec![],
         device: name.into(),
         host: Host {
             hostname: name.into(),
@@ -64,6 +68,7 @@ pub(crate) fn with_ros(i: &mut Inspection, distro: Option<&str>) {
     i.distro = distro.map(str::to_string);
     i.distros = distro
         .map(|d| Distro {
+            setup: None,
             name: d.into(),
             ros2_cli: true,
             prefix: None,
