@@ -482,9 +482,17 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                             };
                         }
                         if !call.is_empty() {
-                            let named = if call == ["none"] { vec![] } else { call.clone() };
-                            if let Some(x) = named.iter().find(|x| !lablink_ros::script::valid_topic(x)) {
-                                return Err(format!("'{x}' is not an absolute ROS name such as /navigate_to_pose"));
+                            let named = if call == ["none"] {
+                                vec![]
+                            } else {
+                                call.clone()
+                            };
+                            if let Some(x) =
+                                named.iter().find(|x| !lablink_ros::script::valid_topic(x))
+                            {
+                                return Err(format!(
+                                    "'{x}' is not an absolute ROS name such as /navigate_to_pose"
+                                ));
                             }
                             if named.len() > 20 {
                                 return Err("at most 20 names with --call".into());
@@ -900,7 +908,17 @@ fn status(st: &Store, device: Option<String>, json: bool) -> R {
             .iter()
             .filter(|p| p.relay().is_some() && p.requested.limited)
         {
-            println!("  sent to {}: {}", p(&pr.device), p(&pr.send.iter().chain(&pr.call).cloned().collect::<Vec<_>>().join(", ")));
+            println!(
+                "  sent to {}: {}",
+                p(&pr.device),
+                p(&pr
+                    .send
+                    .iter()
+                    .chain(&pr.call)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", "))
+            );
         }
         for e in errors {
             eprintln!("lablink: {}", p(e));

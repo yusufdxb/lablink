@@ -427,8 +427,7 @@ fn chosen(domain: &str, container: &str) -> Chosen {
     let c = container.trim();
     Chosen {
         domain: domain.trim().parse().ok().filter(|d| *d <= 232),
-        container: Some(c.to_string())
-            .filter(|c| lablink_ros::script::Container::valid_name(c)),
+        container: Some(c.to_string()).filter(|c| lablink_ros::script::Container::valid_name(c)),
     }
 }
 
@@ -776,7 +775,10 @@ impl RosPanel {
                 .map(|p| p.watch.join(" "))
                 .unwrap_or_default();
             self.mode = initial_mode(profile.as_ref(), &self.settings, &id);
-            let source = profile.as_ref().map(|p| p.source.clone()).unwrap_or_default();
+            let source = profile
+                .as_ref()
+                .map(|p| p.source.clone())
+                .unwrap_or_default();
             self.domain = source.domain.map(|d| d.to_string()).unwrap_or_default();
             self.container = source.container.unwrap_or_default();
             self.topics_for = Some(id.clone());
@@ -1302,12 +1304,8 @@ impl RosPanel {
                 } else {
                     format!(
                         "The relay carries {}: {}",
-                        if named == 1 {
-                            "one name"
-                        } else {
-                            "these"
-                        },
-                        p.map(|p| named_for(p)).unwrap_or_default()
+                        if named == 1 { "one name" } else { "these" },
+                        p.map(named_for).unwrap_or_default()
                     )
                 };
                 kit::setting(ui, "Send commands", &clean(&about), |ui| {
@@ -1383,7 +1381,10 @@ impl RosPanel {
                     egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Topics to the robot")
                 });
                 ui.add_space(6.0);
-                kit::small(ui, "Services, actions, and nodes whose parameters may be used");
+                kit::small(
+                    ui,
+                    "Services, actions, and nodes whose parameters may be used",
+                );
                 ui.add(
                     egui::TextEdit::multiline(&mut f.calls)
                         .hint_text("/navigate_to_pose")

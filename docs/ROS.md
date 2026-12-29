@@ -60,7 +60,8 @@ SSH, ping, an installed ROS or a node list never make a connection
 | DDS bound to a wrong or missing interface here | Bound to the interface on the path to the robot |
 | Multicast blocked (Wi-Fi, Tailscale, another subnet) | Unicast discovery to the robot; nothing changes on the robot |
 | Same, and the robot runs Cyclone DDS on Humble | Those nodes listen on random ports. LabLink reads the ports from the running nodes over SSH and addresses them directly |
-| Another ROS distribution here, or no ROS | An isolated container of the robot's distribution, if its image is present |
+| Another ROS distribution here | An isolated container of the robot's distribution, if its image is present; else a relay, if you permit it |
+| No ROS here | An isolated container of the robot's distribution, if its image is present |
 | The robot's address changed | Followed through its host key; the environment is rebuilt |
 
 ### What needs your permission
@@ -76,7 +77,7 @@ daemon has no `sudo`).
 | `download` | Pulls the official `ros:<distro>-ros-base` image and builds `lablink-ros-env:<distro>` on it. No package is installed on this computer |
 | `firewall` | One ufw or firewalld rule on this computer: UDP, from the address LabLink authenticated the robot at, to the DDS ports of the domain its nodes report. Rolled back if messages do not pass. A firewalld rule lasts until firewalld restarts; connect again to restore it. Needs passwordless `sudo` for that tool |
 | `robot-env` | Writes `~/.local/state/lablink/ros-env/connection-<id>.sh` on the robot. Nothing uses it until you start nodes with it |
-| `relay` | Bridges topics through the SSH session when ROS itself cannot get through. Lasts 8 hours unless you say otherwise ([below](#when-only-ssh-gets-through)) |
+| `relay` | Bridges topics, and the services and actions you name, through the SSH session when ROS itself cannot get through. Lasts 8 hours unless you say otherwise ([below](#when-only-ssh-gets-through)) |
 | `cross-distro` | Connects your ROS directly to a different distribution (see below) |
 
 ### What it only tells you
@@ -149,13 +150,22 @@ NAT, client isolation, a firewall that must stay closed, a gateway device or
 a tailnet in userspace mode leave no path for DDS, whatever the settings.
 With `--allow relay`, LabLink joins the two machines through the pinned SSH
 session instead: one hidden node on the robot in its nodes' own environment,
-one here in an environment of the same distribution limited to this
+one here in an environment of its own limited to this
 computer, and serialized messages between them. Nothing is installed, no
 port is opened and no firewall is changed. It also reaches robot nodes that
 are limited to their own machine, without restarting them.
 
-- **Topics only.** Services, actions, parameters and node names do not
-  cross, so such a connection is always LIMITED.
+- **Topics by themselves, services and actions by name.** Node names do not
+  cross, so such a connection is always LIMITED. `--call NAME` lets programs
+  here call a service, an action, or a node's parameters
+  ([below](#services-actions-and-parameters-by-relay)).
+- **The two ends may run different distributions.** Each speaks DDS only on its
+  own machine, so they never meet in one domain, and nothing has to be
+  downloaded: a Humble laptop and a Jazzy robot need no container. Both ends
+  compare how every message type is laid out, field by field. A type that
+  differs is named and its topics are not carried. Of the 163 types that
+  Humble's base installation has, six differ in Jazzy; `sensor_msgs/Range` is the only one
+  that robots commonly publish.
 - **The robot's topics are offered here**; one is subscribed on the robot
   only while something listens to it here.
 - **Message types must be loadable at both ends.** On the robot, the relay
@@ -206,6 +216,50 @@ are limited to their own machine, without restarting them.
 
 It is slower than a direct connection: every message pays the SSH round
 trip. LabLink offers it only when no direct way exists.
+
+### Services, actions and parameters by relay
+
+```bash
+lablink ros connect robot --mode relay --allow relay \
+    --call /navigate_to_pose --call /arm --call /controller_server
+lablink ros exec robot -- ros2 action send_goal --feedback /navigate_to_pose ...
+lablink ros connect robot --call none        # withdraw
+```
+
+- `NAME` is a service, an action (its goal, cancel, result, feedback and status
+  together), or a node, which means its parameters, reading **and** setting.
+- Nothing else can be called, and both ends check it. As with `--send`, DDS is
+  not used while something is named, because DDS could not keep the limit.
+- A call is delivered once or not at all. One that is older than a second when
+  it reaches the robot is refused, one that was under way when the session broke
+  is never sent again, and `ros status` counts both. ROS has no way to tell the
+  caller: it waits, as for any service that does not answer.
+- It needs the compiled relay at both ends (Humble, Jazzy, Lyrical on x86-64 and
+  ARM64). At most 60 services, 32 MB for one request or answer.
+- `ros2 action send_goal` of Jazzy ends on Ctrl-C without waiting for its own
+  cancel request to leave; about one in six did not get through in our test. Programs
+  that wait for the answer always got it.
+
+## Which ROS on that computer
+
+LabLink connects to **a computer with ROS 2 data**, not to a kind of robot: a
+desktop that runs nodes, a workstation a robot is plugged into, a single-board
+or industrial computer, a simulator, a bag that is played. What it looks at:
+
+| On that computer | What LabLink does |
+|---|---|
+| ROS in `/opt/ros` | Uses it |
+| Built from source, or a conda, pixi or RoboStack environment | Found through its running nodes, the shell files, `~/ros2_*/install` and the usual conda folders |
+| In a Docker or Podman container | Used if the login may use the engine; the test and the relay then run inside. With `--network host` DDS works too, with a network of its own only the relay does. If the login may not use the engine, the result says so |
+| Nodes of another account, such as a system service | Their domain is read from the UDP ports that are open. Their other settings cannot be read |
+| No nodes at all, but another computer's data arrive there | Direct DDS is tried; if those nodes do not reach this computer, the relay passes on what arrives there |
+| Several domains or containers | The one most nodes use, and the result names the others. `--domain N`, `--container NAME` choose; `--domain auto`, `--container none` go back |
+
+A result also says whether **the source's own data** arrives. Test messages show
+that the way is open; `live data arrives (/scan)` shows that there is something
+on it. "Only test messages so far" means that nothing was published in those
+seconds. If a topic speaks there and does not arrive here, it is not called
+connected. In the app this is the row *ROS data*.
 
 ## Several robots
 
@@ -494,7 +548,7 @@ explain what was wrong with your own environment.
 | macOS | Apple silicon, macOS 14 or newer. LabLink installs ROS 2 itself, with your permission: [MACOS_ROS.md](MACOS_ROS.md) |
 | Distributions | Humble, Jazzy and Lyrical are tested as clients; Humble and Jazzy as robots through LabLink. Others are handled by the same rules, untested |
 | Middleware | Fast DDS and Cyclone DDS. Others are named, not configured |
-| ROS in a container or built from source on the robot | Detected, not supported |
+| ROS in a container or built from source on the robot | Supported, see [Which ROS on that computer](#which-ros-on-that-computer) |
 | IPv6 | Not used |
 
 ## Evidence

@@ -6,6 +6,43 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
+
+### Added
+
+- ROS Connect: sources whose ROS runs in a Docker or Podman container, is built
+  from source or installed in a conda, pixi or RoboStack environment, whose
+  nodes belong to another account, or that only receive another computer's data
+  ([docs/ROS.md](docs/ROS.md#which-ros-on-that-computer)).
+- `ros connect --container NAME` and `--domain N` choose one of several ROS
+  systems on a computer; in the app under Advanced connection settings.
+- Relay: services, actions and parameters, each permitted by name with
+  `ros connect --call NAME`, and in the app under *Send commands*. Nothing is
+  callable by default.
+- Relay between different ROS distributions, without a download or a container.
+  Message types that the two lay out differently are named and left out.
+- A result says whether the source's own data arrives, or only test messages; in
+  the app the row *ROS data*. `live` in the `flow` of the JSON, `services` and
+  `different_types` in `relay`.
+- App, first setup: "Ask once" looks for quiet computers with one scan.
+
+### Changed
+
+- App: *Available topics* lists what is published, with types. Topics that a
+  program there only listens to are not listed any more.
+
+### Fixed
+
+- ROS Connect said CONNECTED in domain 0 when the nodes ran under another
+  account in another domain, and no data arrived. It uses their domain now.
+- A connection whose test messages passed was called connected although a topic
+  that speaks on the source did not arrive.
+- A relay to a source that offers only services or actions was refused.
+- With a workstation that passes on a robot's data, the reason given was that
+  nodes were started before the network changed, and the relay was not offered.
+- Setting another transport while a connect was trying several relays ended in an
+  error instead of a result.
+
 ### Fixed
 
 - `lablink ssh --help` described another build: it said that words after `--`

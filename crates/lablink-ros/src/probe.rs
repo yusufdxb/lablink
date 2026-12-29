@@ -806,6 +806,47 @@ mod tests {
     }
 
     #[test]
+    fn test_messages_are_not_taken_for_the_robots_data() {
+        let w = |t: &str, n: u32| Watched {
+            topic: t.into(),
+            received: n,
+            ..Default::default()
+        };
+        let live = |here: Vec<Watched>, robot: Vec<Watched>| {
+            let side = |live| DeliverySide {
+                small_rx: 3,
+                live,
+                ..Default::default()
+            };
+            Delivery {
+                here: side(here),
+                robot: side(robot),
+                expected: vec![],
+            }
+            .live()
+        };
+        assert_eq!(live(vec![], vec![]), Live::Nothing);
+        assert_eq!(
+            live(vec![w("/scan", 1)], vec![]),
+            Live::Arrives("/scan".into())
+        );
+        assert_eq!(
+            live(vec![w("/scan", 0)], vec![w("/scan", 9)]),
+            Live::Lost("/scan".into())
+        );
+        // One message may have come before this end listened, and a topic this
+        // end did not listen to proves nothing.
+        assert_eq!(
+            live(vec![w("/a", 0)], vec![w("/a", 1)]),
+            Live::Silent(vec!["/a".into()])
+        );
+        assert!(matches!(
+            live(vec![w("/a", 0)], vec![w("/b", 5)]),
+            Live::Silent(_)
+        ));
+    }
+
+    #[test]
     fn invalid_types_are_not_looked_up() {
         assert!(valid_type("std_msgs/msg/String"));
         assert!(!valid_type("../../etc/passwd") && !valid_type("a/srv/B"));

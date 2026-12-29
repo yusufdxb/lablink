@@ -724,7 +724,11 @@ fn without_a_network_path_a_relay_needs_permission_and_expires() {
     assert!(l.log().is_empty(), "nothing started on the robot");
     let o = l.connect(&[Permission::Relay]);
     assert_eq!(o.state, State::Limited, "{o:?}");
-    assert!(o.environment.unwrap().relay && o.summary.contains("services, actions and parameters you name"));
+    assert!(
+        o.environment.unwrap().relay
+            && o.summary
+                .contains("services, actions and parameters you name")
+    );
     let p = l.profile();
     let now = now_ms();
     assert!(p.policy.granted(now).contains(&Permission::Relay));

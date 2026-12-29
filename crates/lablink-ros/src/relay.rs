@@ -388,7 +388,12 @@ impl Plan {
     }
 
     fn config(&self, side: &str, hex: &str) -> Result<String, String> {
-        if let Some(t) = self.send.iter().chain(&self.call).find(|t| !crate::script::valid_topic(t)) {
+        if let Some(t) = self
+            .send
+            .iter()
+            .chain(&self.call)
+            .find(|t| !crate::script::valid_topic(t))
+        {
             return Err(format!("invalid name '{t}'"));
         }
         self.shape.validate(&self.send)?;

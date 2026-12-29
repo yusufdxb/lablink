@@ -124,12 +124,10 @@ pub struct Contained {
 /// Output of [`script::CONTAINERS`]: the containers, and whether nodes run in
 /// one that cannot be entered.
 pub fn parse_containers(out: &str) -> (Vec<Contained>, bool) {
-    let (mut v, mut engine, mut denied, mut contained) = (vec![], None, false, false);
+    let (mut v, mut engine, mut contained) = (vec![], None, false);
     for l in out.lines() {
         if let Some(e) = l.strip_prefix("engine=") {
             engine = Some(e.trim().to_string());
-        } else if l.starts_with("denied=") {
-            denied = true;
         } else if l == "contained=yes" {
             contained = true;
         } else if let (Some(c), Some(e)) = (l.strip_prefix("c="), &engine) {
@@ -155,7 +153,8 @@ pub fn parse_containers(out: &str) -> (Vec<Contained>, bool) {
             }
         }
     }
-    let shut = contained && v.is_empty() || denied && v.is_empty() && contained;
+    // Entered or not, one that can be is the better answer.
+    let shut = contained && v.is_empty();
     (v, shut)
 }
 
@@ -821,6 +820,53 @@ mod tests {
         ));
         assert_eq!(dm[0].domain, Some(7));
         assert_eq!(dm[0].rmw.as_deref(), Some("rmw_cyclonedds_cpp"));
+    }
+
+    #[test]
+    fn domains_from_ports() {
+        let d = |t: &str| parse_ports(&s(t)).into_keys().collect::<Vec<_>>();
+        assert_eq!(d("7400 2\n7410 1\n7411 1"), [0]);
+        assert_eq!(d("8900 1\n5353 4"), [6]);
+        // A port the system may have given to anybody.
+        assert!(d("33400 1").is_empty());
+        assert_eq!(d("33400 1\n33412 1\n33413 1"), [104]);
+        assert_eq!(d("33400 3"), [104]);
+        assert!(d("nonsense\n7401 1\n65650 9").is_empty());
+    }
+
+    #[test]
+    fn containers_with_ros() {
+        let (v, shut) = parse_containers("engine=docker\nc=nav|host|humble,|3\nc=db;rm|bridge|jazzy,|1\nc=cam|bridge|jazzy,|0\ncontained=yes\n@@ll:end@@\n");
+        assert_eq!(v.len(), 2, "a name that is none is left out");
+        assert!(v[0].container.host_network && !v[1].container.host_network);
+        assert_eq!(
+            (v[0].nodes, v[0].distros[0].as_str(), shut),
+            (3, "humble", false)
+        );
+        let (v, shut) = parse_containers("denied=docker\ncontained=yes\n");
+        assert!(v.is_empty() && shut);
+        assert!(!parse_containers("engine=docker\n").1);
+        let c = script::Container {
+            engine: "docker".into(),
+            name: "nav".into(),
+            host_network: true,
+        };
+        assert_eq!(c.wrap("a; b"), "exec docker exec -i nav sh -c 'a; b'");
+        for bad in ["-v", "a b", "a;id", ""] {
+            assert!(!script::Container::valid_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_source_build_has_a_setup_file() {
+        let d = parse_distros(&s("distro=humble ros2=yes\n  setup=/home/u/ros2_humble/install/setup.bash\ndistro=jazzy ros2=yes\n  prefix=/home/u/miniforge3/envs/ros"));
+        assert_eq!(
+            d[0].setup.as_deref(),
+            Some("/home/u/ros2_humble/install/setup.bash")
+        );
+        assert_eq!(d[1].prefix.as_deref(), Some("/home/u/miniforge3/envs/ros"));
+        let bad = parse_distros(&s("distro=humble ros2=yes\n  setup=/a/$(id)/setup.bash"));
+        assert_eq!(bad[0].setup, None);
     }
 
     /// [localhost] A process that looks like a node counts, LabLink's own

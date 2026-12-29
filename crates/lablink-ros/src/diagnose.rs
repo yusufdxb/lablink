@@ -1420,7 +1420,13 @@ pub fn delivery_causes(
         );
         c.finding = Some(ELSEWHERE.into());
         c.hint = Some(format!("DDS goes from node to node, and those nodes are on a network only {dev} is on. The relay passes on what {dev} receives: `--allow relay`."));
-        c.evidence = d.robot.real_nodes().iter().take(6).map(|n| n.to_string()).collect();
+        c.evidence = d
+            .robot
+            .real_nodes()
+            .iter()
+            .take(6)
+            .map(|n| n.to_string())
+            .collect();
     } else if d.graph_visible() == Some(false) {
         let c = out.add(
             Code::GraphHidden,

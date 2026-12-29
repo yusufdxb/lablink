@@ -1221,8 +1221,12 @@ impl Engine<'_> {
         if best.is_none()
             && ways.relay
             && !allowed(p, RELAY_TRIAL_MS).contains(&Permission::Relay)
-            && last.iter().any(|c| c.finding.as_deref() == Some(diagnose::ELSEWHERE))
-            && !needs.iter().any(|n| n.permission == Some(Permission::Relay))
+            && last
+                .iter()
+                .any(|c| c.finding.as_deref() == Some(diagnose::ELSEWHERE))
+            && !needs
+                .iter()
+                .any(|n| n.permission == Some(Permission::Relay))
         {
             needs.push(Need {
                 permission: Some(Permission::Relay),

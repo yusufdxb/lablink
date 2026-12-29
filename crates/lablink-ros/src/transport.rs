@@ -394,6 +394,10 @@ mod tests {
             let r = Settings::default().requested(&p);
             assert!(!permits(&r, false), "{m:?}");
             assert_eq!(permits(&r, true), !r.impossible(), "{m:?}");
+            // A service or an action is a command like any other.
+            (p.send, p.call) = (vec![], vec!["/navigate_to_pose".into()]);
+            assert!(!permits(&Settings::default().requested(&p), false));
+            (p.send, p.call) = (vec!["/goal".into()], vec![]);
         }
         assert!(p.limit_text().contains("/goal") && p.limit_text().contains("--send none"));
     }
