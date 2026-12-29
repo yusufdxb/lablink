@@ -512,6 +512,8 @@ impl Engine<'_> {
         c
     }
 
+    /// Exchange messages. That the robot's own data does not arrive is said
+    /// only after a second, longer look.
     fn deliver(
         &self,
         f: &Facts,
@@ -520,11 +522,39 @@ impl Engine<'_> {
         watch: &[String],
         settle: f32,
     ) -> Result<Delivery, ProbeError> {
+        let once = |live_s| {
+            let here = match &here {
+                HereEnv::Managed(s, d) => HereEnv::Managed(s, d),
+                HereEnv::AsIs(q) => HereEnv::AsIs(q),
+            };
+            self.deliver_once(f, here, robot, watch, settle, live_s)
+        };
+        let d = once(probe::LIVE_S)?;
+        if !(d.both_ways() && matches!(d.live(), probe::Live::Lost(_))) {
+            return Ok(d);
+        }
+        self.say("Test messages pass; waiting for the robot's own topics");
+        Ok(once(probe::LIVE_LONG_S)
+            .ok()
+            .filter(Delivery::both_ways)
+            .unwrap_or(d))
+    }
+
+    fn deliver_once(
+        &self,
+        f: &Facts,
+        here: HereEnv,
+        robot: &QueryEnv,
+        watch: &[String],
+        settle: f32,
+        live_s: u32,
+    ) -> Result<Delivery, ProbeError> {
         let own = |i: &inspect::Inspection| i.addresses.iter().map(|a| a.net.addr()).collect();
         let p = DeliveryPlan {
             domain: f.robot.effective_domain(),
             addresses: [own(&f.here), own(&f.robot)],
             settle,
+            live_s,
             device: &f.device,
             here,
             robot,

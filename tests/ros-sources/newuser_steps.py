@@ -25,8 +25,14 @@ do("create a key", "click=Create the key. The terminal asks for an optional pass
 term("xdotool key Return", "xdotool key Return", "sleep 1", "xdotool type student", "xdotool key Return")
 do("type the password in the terminal", "see=The login works@40"); shot("08-login-works")
 do("name the device", "click=Name", "type=Robot PC", "click=Save device", "see=is connected@20", "click=Done")
-do("Continue three times", "click=Continue", "see=Verify who they are", "click=Continue", "see=Ways to connect", "click=Continue", "click=Open LabLink"); shot("09-devices")
-do("ROS Connect", "click=ROS Connect", "see=Connection mode@20"); shot("10-ros")
+do("Continue", "click=Continue")
+if sees("Ways to connect", 2):
+    do("Continue", "click=Continue", "see=Use its ROS 2 topics"); shot("09-done")
+    do("Use its ROS 2 topics", "click=Use its ROS 2 topics", "see=Connection mode@20")
+else:  # up to 0.4.6
+    do("Continue twice, open LabLink", "click=Continue", "see=Ways to connect", "click=Continue", "click=Open LabLink")
+    do("ROS Connect", "click=ROS Connect", "see=Connection mode@20")
+shot("10-ros")
 do("Connect", "click=Connect")
 if a.relay:
     do("allow the relay", "see=Allow for 8 hours@60"); shot("11-relay"); do("Allow for 8 hours", "click=Allow for 8 hours")

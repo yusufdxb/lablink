@@ -31,7 +31,10 @@ const EXCHANGE_S: u32 = 6;
 /// Seconds to see whether ROS works on one machine alone, after a failure.
 const LOCAL_S: u32 = 10;
 /// Seconds to hear a message of the robot's own topics. It ends with the first.
-const LIVE_S: u32 = 4;
+pub const LIVE_S: u32 = 4;
+/// And before it is said that they do not arrive. Without multicast, Cyclone
+/// DDS introduces a new listener to running nodes every 8 s.
+pub const LIVE_LONG_S: u32 = 14;
 const NET_S: u32 = 3;
 /// Larger than one datagram: shows whether fragments survive the path.
 const BIG: u32 = 60_000;
@@ -507,6 +510,8 @@ pub struct DeliveryPlan<'a> {
     pub here: HereEnv<'a>,
     pub robot: &'a QueryEnv,
     pub watch: &'a [String],
+    /// Seconds to hear a message of the robot's own topics ([`LIVE_S`]).
+    pub live_s: u32,
     /// Topics that go to the robot: no data of its own.
     pub send: &'a [String],
     /// Names of nodes known to run on the robot.
@@ -544,11 +549,11 @@ pub fn run_delivery(
                "tx": format!("/lablink_probe_{hex}_{tx}"),
                "rx": format!("/lablink_probe_{hex}_{rx}"),
                "tx_nonce": tn, "rx_nonce": rn, "big": BIG, "duration": DELIVERY_S, "exchange": EXCHANGE_S,
-               "settle": p.settle, "live_s": LIVE_S, "send": p.send, "watch": watch, "watch_s": 6,
+               "settle": p.settle, "live_s": p.live_s, "send": p.send, "watch": watch, "watch_s": 6,
                "spdp_port": port_range(p.domain).0, "join": join,
                "relay": matches!(&p.here, HereEnv::Managed(s, _) if s.relay)})
     };
-    let limit = DELIVERY_S + EXCHANGE_S + LOCAL_S + LIVE_S + 18;
+    let limit = DELIVERY_S + EXCHANGE_S + LOCAL_S + p.live_s + 18;
     let ca = cfg(
         "here",
         "to_robot",

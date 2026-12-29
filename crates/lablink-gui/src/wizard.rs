@@ -120,6 +120,8 @@ pub enum Action {
     Verify(String),
     Trust(TrustStep),
     Login(String),
+    /// Finished, and on to ROS Connect with this device.
+    Ros(String),
     /// Finished or skipped.
     Close,
 }
@@ -643,6 +645,15 @@ impl Wizard {
             "Continue"
         };
         self.steps(ui, next);
+        // Added by address, a device is verified on the way.
+        if self.page == Page::Verify
+            && !tracked.is_empty()
+            && tracked
+                .iter()
+                .all(|d| d.identity == IdentityState::Verified)
+        {
+            self.page = Page::Connect;
+        }
     }
 
     fn add_card(
@@ -887,7 +898,25 @@ impl Wizard {
             kit::muted(ui, text);
         });
         ui.add_space(18.0);
-        if ui.add(kit::primary("Open LabLink").full()).clicked() {
+        let ros = here(live).find(|d| {
+            d.identity == IdentityState::Verified
+                && d.ssh_auth == lablink_core::model::AuthState::Ok
+        });
+        if let Some(d) = ros {
+            if ui
+                .add(kit::primary("Use its ROS 2 topics").full())
+                .clicked()
+            {
+                out.push(Action::Ros(d.id.clone()));
+            }
+            ui.add_space(4.0);
+        }
+        let b = if ros.is_some() {
+            kit::button("Open LabLink")
+        } else {
+            kit::primary("Open LabLink")
+        };
+        if ui.add(b.full()).clicked() {
             out.push(Action::Close);
         }
         ui.add_space(2.0);

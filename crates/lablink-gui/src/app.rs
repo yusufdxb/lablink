@@ -1088,6 +1088,10 @@ impl App {
                         self.onboarding = Some(Onboarding::for_device(d));
                     }
                 }
+                wizard::Action::Ros(id) => {
+                    self.close_wizard();
+                    self.open_ros(id);
+                }
                 wizard::Action::Close => self.close_wizard(),
             }
         }
