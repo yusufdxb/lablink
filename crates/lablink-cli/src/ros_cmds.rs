@@ -139,7 +139,8 @@ pub enum RosAction {
         #[arg(long, value_name = "NAME")]
         container: Option<String>,
         /// The ROS domain to connect to, when the device runs ROS in several. `auto`: the one
-        /// most of its nodes use. Stored.
+        /// most of its nodes use, but while something may be sent (--send, --call) the one that was
+        /// named for. Stored.
         #[arg(long, value_parser = domain, value_name = "N|auto")]
         domain: Option<Wanted>,
         /// Show the DDS configuration that would be tried, and change nothing.

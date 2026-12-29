@@ -538,6 +538,7 @@ impl RosPanel {
                 if let Some(m) = stored(self).filter(|_| unchanged) {
                     self.mode = m;
                 }
+                self.follow_source();
             }
             Event::Envs(l) => self.envs = Some(l),
             Event::Diagnosed(d) => self.diagnosis = Some(d),
@@ -1001,6 +1002,19 @@ impl RosPanel {
         }
     }
 
+    /// The stored choice of a ROS system is followed, unless another one was
+    /// typed here and waits.
+    fn follow_source(&mut self) {
+        let Some(id) = &self.topics_for else { return };
+        let now = self.profiles.get(id).map(|p| p.source.clone());
+        let now = now.unwrap_or_default();
+        if chosen(&self.domain, &self.container) == self.shown {
+            self.domain = now.domain.map(|d| d.to_string()).unwrap_or_default();
+            self.container = now.container.clone().unwrap_or_default();
+        }
+        self.shown = now;
+    }
+
     fn connect(
         &mut self,
         id: &str,
@@ -1014,7 +1028,8 @@ impl RosPanel {
         let call = send.as_ref().map(|_| std::mem::take(&mut self.call));
         // Only what was changed here: the command line may have chosen meanwhile.
         let source = chosen(&self.domain, &self.container);
-        let source = (source != self.shown).then_some(source);
+        // What may be sent is for what the person sees chosen here.
+        let source = (send.is_some() || source != self.shown).then_some(source);
         self.start(
             id,
             Cmd::Connect {
@@ -2530,6 +2545,46 @@ mod tests {
             panic!()
         };
         assert_eq!(mode, None);
+    }
+
+    /// What may be sent goes to the ROS system that is shown.
+    #[test]
+    fn the_chosen_system_is_the_one_shown() {
+        let of = |r: &mut RosPanel, send: Option<Vec<String>>| {
+            let Action::Run(Cmd::Connect { source, .. }) =
+                r.connect("lab/orin", vec![], None, send)
+            else {
+                panic!()
+            };
+            r.busy = None;
+            source.map(|s| s.domain)
+        };
+        let mut r = RosPanel {
+            topics_for: Some("lab/orin".into()),
+            ..Default::default()
+        };
+        let stored = |r: &mut RosPanel, d| {
+            let mut p = Profile::new("lab/orin");
+            p.source.domain = d;
+            r.profiles.insert("lab/orin".into(), p);
+            r.follow_source();
+        };
+        stored(&mut r, Some(5));
+        assert_eq!(r.domain, "5");
+        assert_eq!(of(&mut r, None), None);
+        r.domain = "7".into();
+        assert_eq!(of(&mut r, None), Some(Some(7)));
+        stored(&mut r, Some(7));
+        // Back again, and cleared: both are said.
+        r.domain = "5".into();
+        assert_eq!(of(&mut r, Some(vec!["/cmd".into()])), Some(Some(5)));
+        r.domain.clear();
+        assert_eq!(of(&mut r, None), Some(None));
+        // Changed on the command line meanwhile: shown, and meant.
+        r.domain = "7".into();
+        stored(&mut r, Some(9));
+        assert_eq!(r.domain, "9");
+        assert_eq!(of(&mut r, Some(vec!["/cmd".into()])), Some(Some(9)));
     }
 
     #[test]

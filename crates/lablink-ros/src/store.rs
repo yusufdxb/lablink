@@ -793,7 +793,13 @@ impl Store {
         let inside = p.source.container.is_some()
             || inside(&p.verified)
             || p.previous.as_ref().is_some_and(|x| inside(&x.verified));
-        p.schema_version = if inside || !p.call.is_empty() { 2 } else { 1 };
+        // Nor may it take topics named for another system to this one.
+        let pending = p.commands() && p.verified.is_some() && p.target() != p.made_with();
+        p.schema_version = if inside || pending || !p.call.is_empty() {
+            2
+        } else {
+            1
+        };
         let text = serde_json::to_vec_pretty(&p).map_err(|e| e.to_string())?;
         write_private(&d.join("profile.json"), &text)
             .map_err(|e| format!("cannot write the profile of {}: {e}", p.device))
@@ -1321,6 +1327,11 @@ mod tests {
         });
         assert_eq!(q.target(), is(Some(7), None));
         assert!(q.relay().is_none());
+        // Nor may an older LabLink, which does not know for whom they are.
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path());
+        s.save(&q).unwrap();
+        assert_eq!(s.load("lab/robot").unwrap().unwrap().schema_version, 2);
         let q = change(&q, &|p| p.source = Chosen::default());
         assert!(q.relay().is_none() && q.target().domain == Some(7));
         let q = change(&q, &|p| p.send = vec!["/cmd".into()]);

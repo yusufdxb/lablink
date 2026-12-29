@@ -241,6 +241,18 @@ def commands_stay_in_their_container(w, c):
     v = w.ros("connect", "robot", "--allow", "relay", "--container", "none"); c.ok("the computer's own can be chosen", v["state"] == "limited", short(v))
 
 
+@scenario(robot="humble", inner="humble", host_net=False, second_net=True)
+def commands_do_not_slip_into_a_container(w, c):
+    """Review, S1 and S4: DDS to the computer; its nodes end, a container with the
+    same domain runs; and a container is named whose domain is another one"""
+    w.node(D(w, extra="ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET")); v = w.ros("connect", "robot", "--mode", "dds"); c.ok("DDS to the computer's own nodes", v["state"] == "connected", short(v))
+    w.on(w.rb, "pkill -f '[_]_node:=robot_talker'"); time.sleep(1); w.boxed(D(w), name="inside")
+    v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws"); c.ok("asks before it goes into the container", v["state"] == "action-required" and "container" in v["summary"], short(v))
+    send(w); c.ok("the container got nothing", "wrong" not in w.on(w.box, "cat /tmp/inside.log", root=True).stdout)
+    v = w.ros("connect", "robot", "--allow", "relay", "--container", w.box, "--domain", str(w.domain + 1)); c.ok("a domain that container does not use: asks", v["state"] == "action-required", short(v))
+    v = w.ros("connect", "robot", "--allow", "relay", "--container", w.box, "--domain", str(w.domain)); c.ok("both named: connected", v["state"] == "limited", short(v))
+
+
 @scenario()
 def a_left_over_helper(w, c):
     """Review, 4: `ros2` was used once in the robot's domain; its helper stays"""

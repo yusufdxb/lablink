@@ -1096,7 +1096,20 @@ impl Engine<'_> {
                 .map(|c| c.container.name.clone())
                 .collect();
             let container_open = target.container.is_none();
-            if target.domain.is_none() && domains.len() > 1
+            // Until now it was DDS, which says nothing about containers: one
+            // that is found now need not be what was connected.
+            let moved = container_open
+                && f.robot.container.is_some()
+                && target.domain.is_some()
+                && p.source.domain.is_none();
+            // Named, and not there, while something else is.
+            let elsewhere = target != p.made_with()
+                && target
+                    .domain
+                    .is_some_and(|d| !domains.is_empty() && !domains.contains(&d));
+            if moved
+                || elsewhere
+                || target.domain.is_none() && domains.len() > 1
                 || container_open && (!others.is_empty() || f.robot.beside)
             {
                 return Ok(ambiguous(p, at, &f, &domains, &others, t0));
@@ -2995,6 +3008,13 @@ fn ambiguous(
 ) -> Outcome {
     let list = domains.iter().map(u32::to_string).collect::<Vec<_>>();
     let mut there = vec![];
+    if let (Some(d), Some(c)) = (list.first(), &f.robot.container) {
+        if list.len() == 1 {
+            there.push(format!("in the container {}, domain {d}", c.name));
+        }
+    } else if list.len() == 1 {
+        there.push(format!("in domain {}", list[0]));
+    }
     if list.len() > 1 {
         there.push(format!("in the domains {}", list.join(", ")));
     }
@@ -3014,6 +3034,9 @@ fn ambiguous(
             "in {used} and in the container(s) {}",
             containers.join(", ")
         ));
+    }
+    if there.is_empty() {
+        there.push("in more than one place".into());
     }
     let there = there.join(", and ");
     let causes = diagnose::static_causes(f, None);
