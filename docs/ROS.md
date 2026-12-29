@@ -489,6 +489,22 @@ The LiDAR cloud is then three quarters of the traffic. Beyond that, the
 relay's own cost on the robot is the limit: 0.25 to 0.4 of a desktop core for
 each client.
 
+**With the compiled relay** (0.5.0; the figures above are of the Python one of
+2026-12-24). `tests/ros-sources/clients.py`, simulation on one computer that
+others used too: state topics, LiDAR scan, a 130 kB cloud at 10 Hz and a JPEG
+camera at 15 Hz, about 20 Mbit/s for each client, each a LabLink of its own, Humble,
+Fast DDS, 12 s each. "Missed" is counted by numbers in the messages.
+
+| Clients | Relay: missed, cores on the source | Direct DDS: missed, cores on the source |
+|---|---|---|
+| 1 | 0 of 4816, 0.11 | 0 of 4814, 0.11 |
+| 4 | 0 of 19223, 0.16 | 0 of 19254, 0.10 |
+| 8 | 0 of 38481, 0.43 | 81 of 38505, 0.28 |
+| 16 | 0 of 76813, 0.96 | 0 of 76507, 0.51 |
+
+The cores include the simulated robot's own program. More than 16 clients, raw
+images and weaker processors were not measured.
+
 ## Background monitoring
 
 The daemon re-verifies connections that worked once: every 10 minutes
