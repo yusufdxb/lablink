@@ -377,6 +377,7 @@ fn stored(store: &Store, device: &str) -> Result<Profile, Fail> {
 /// cannot say (undoing local changes must not need the robot).
 fn located_or_stored(client: &Client, id: &str) -> Located {
     locate(client, id).unwrap_or(Located {
+        host: vec![],
         id: id.to_string(),
         ip: None,
         via_gateway: false,
@@ -475,6 +476,7 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                                 p.grant(*a, until(lasting));
                             }
                         }
+                        p.named_now = !send.is_empty() || !call.is_empty();
                         if !send.is_empty() {
                             p.send = if send == ["none"] {
                                 vec![]
@@ -699,6 +701,7 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                     .map_err(|e| Fail::new(exit::USAGE, "bad_request", format!("--allow: {e}")))?
             };
             let at = Located {
+                host: vec![],
                 id,
                 ip: None,
                 via_gateway: false,
@@ -912,13 +915,16 @@ fn status(st: &Store, device: Option<String>, json: bool) -> R {
             println!(
                 "  sent to {}: {}",
                 p(&pr.device),
-                p(&pr
-                    .send
-                    .iter()
-                    .chain(&pr.call)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", "))
+                p(&format!(
+                    "{} ({})",
+                    pr.send
+                        .iter()
+                        .chain(&pr.call)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    pr.target().describe()
+                ))
             );
         }
         for e in errors {

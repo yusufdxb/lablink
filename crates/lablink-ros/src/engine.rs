@@ -48,6 +48,8 @@ pub struct Located {
     pub id: String,
     pub ip: Option<Ipv4Addr>,
     pub via_gateway: bool,
+    /// Fingerprints of the keys pinned for it.
+    pub host: Vec<String>,
 }
 
 /// What the engine works with. Tests replace the remotes.
@@ -440,7 +442,8 @@ impl Engine<'_> {
             .distro
             .as_ref()
             .is_some_and(|d| host.distros.iter().any(|x| x.name == *d));
-        if want.container.as_deref() == Some(crate::store::HOST) {
+        let itself = want.container.as_deref() == Some(crate::store::HOST);
+        if itself && !all {
             return Ok(host);
         }
         // `all`: something may be sent, so other systems there matter.
@@ -450,14 +453,24 @@ impl Engine<'_> {
         let out = self
             .robot
             .run(&at.id, crate::script::CONTAINERS, INSPECT_LIMIT)?;
-        let (found, contained) = inspect::parse_containers(&out);
+        let (found, contained, unseen) = inspect::parse_containers(&out);
         let mut host = host;
         host.contained = contained;
+        host.unseen = unseen;
         host.containers = found.clone();
+        if itself {
+            return Ok(host);
+        }
         let chosen = match &want.container {
-            Some(n) => match found.iter().find(|c| c.container.name == *n) {
-                Some(c) => Some(c),
-                None => {
+            Some(n) => match found.iter().filter(|c| c.container.name == *n).count() {
+                1 => found.iter().find(|c| c.container.name == *n),
+                2.. => {
+                    return Err(RemoteError::Failed(format!(
+                        "both docker and podman have a container '{n}' on {}: LabLink cannot tell which is meant",
+                        at.id
+                    )))
+                }
+                0 => {
                     return Err(RemoteError::Failed(format!(
                         "no running container '{n}' with ROS 2 on {}{}; `--container auto` lets LabLink look for the right one, `--container none` takes the computer's own ROS",
                         at.id,
@@ -473,7 +486,10 @@ impl Engine<'_> {
             },
             None if nodes && usable => None,
             None => {
-                let busy: Vec<_> = found.iter().filter(|c| c.nodes > 0).collect();
+                let mut busy: Vec<_> = found.iter().filter(|c| c.nodes > 0).collect();
+                if busy.is_empty() {
+                    busy = found.iter().filter(|c| c.programs > 0).collect();
+                }
                 match (&busy[..], &found[..]) {
                     ([one], _) => Some(*one),
                     // Nothing says which: the machine's own ROS, if any.
@@ -492,7 +508,7 @@ impl Engine<'_> {
         self.robot.enter(Some(&c));
         // The computer's own programs, seen by their ports: they are not the
         // container's, which has a network of its own.
-        let beside = want.container.is_none() && !c.host_network && host.own_domains();
+        let beside = !c.host_network && host.own_domains();
         let mut ins =
             inspect::inspect_source(self.robot, &at.id, back, INSPECT_LIMIT, want.domain)?;
         if c.host_network {
@@ -507,6 +523,8 @@ impl Engine<'_> {
             ins.peer_route = host.peer_route;
         }
         ins.containers = host.containers;
+        ins.contained = host.contained;
+        ins.unseen = host.unseen;
         ins.container = Some(c);
         ins.beside = beside;
         Ok(ins)
@@ -998,6 +1016,79 @@ impl Engine<'_> {
 
     // ---- connect -----------------------------------------------------------
 
+    /// Why it is not certain which ROS system there is meant, when something may
+    /// be sent. `None`: it is certain, or nothing may be sent.
+    fn uncertain(&self, p: &Profile, f: &Facts) -> Option<String> {
+        if !p.commands() {
+            return None;
+        }
+        let r = &f.robot;
+        let target = p.target();
+        // Whatever led here: what was found is what was named, or nothing goes.
+        let found = crate::store::Chosen {
+            domain: Some(r.effective_domain()),
+            container: Some(container_name(f)),
+        };
+        if target.domain.is_some() && target.domain != found.domain
+            || target.container.is_some() && target.container != found.container
+        {
+            return Some(format!(
+                "{} was found, not {}",
+                found.describe(),
+                target.describe()
+            ));
+        }
+        if p.established() {
+            return None;
+        }
+        let domains = r.domains_in_use();
+        let list = domains.iter().map(u32::to_string).collect::<Vec<_>>();
+        let list = list.join(", ");
+        let inside = r.container.as_ref().map(|c| c.name.as_str());
+        if target.domain.is_none() && domains.len() > 1 {
+            return Some(format!("ROS runs in the domains {list}"));
+        }
+        if let Some(d) = target.domain {
+            if !domains.is_empty() && !domains.contains(&d) {
+                let at = inside.map_or(String::new(), |c| format!(" in the container {c}"));
+                return Some(format!(
+                    "ROS runs{at} in the domain(s) {list} and not in {d}, which was named"
+                ));
+            }
+        }
+        // Named by the user for just this, not taken over from a connection.
+        if p.source.container.is_some() && p.source.container == target.container {
+            return None;
+        }
+        let used = inside.map_or("on the computer itself".into(), |c| {
+            format!("in the container {c}")
+        });
+        let others: Vec<&str> = r
+            .containers
+            .iter()
+            .filter(|c| Some(&c.container) != r.container.as_ref())
+            .map(|c| c.container.name.as_str())
+            .collect();
+        if !others.is_empty() {
+            return Some(format!(
+                "ROS is {used} and in the container(s) {}",
+                others.join(", ")
+            ));
+        }
+        if r.beside {
+            return Some(format!("ROS runs {used} and on the computer itself"));
+        }
+        if r.contained && r.container.is_none() || r.unseen {
+            return Some(format!(
+                "ROS is {used}, and containers run there that LabLink cannot look into"
+            ));
+        }
+        if target.domain.is_some() && target.container.is_none() && inside.is_some() {
+            return Some(format!("ROS runs {used}, which was not named"));
+        }
+        None
+    }
+
     /// Establish or repair the connection.
     pub fn connect(&self, at: &Located, o: &ConnectOptions) -> Result<Outcome, EngineError> {
         let _lock = self.lock(&at.id)?;
@@ -1072,6 +1163,13 @@ impl Engine<'_> {
         if p.requested.impossible() {
             return Ok(refused(p, at, t0));
         }
+        if let Some(why) = withheld(p, at, o.background) {
+            return Ok(ActionNeeded::from(why).outcome(p, at, t0));
+        }
+        if p.commands() {
+            // What is read next is looked for by what is stored.
+            self.store.save(p)?;
+        }
         let ways = Ways::of(p, o.background, o.keep_relay);
         let whose = match &p.native {
             _ if !ways.own => As::Found,
@@ -1085,35 +1183,8 @@ impl Engine<'_> {
             Err(e) => return Ok(unreachable(p, at, &e, t0)),
         };
         // Which robot gets the commands is not LabLink's to guess.
-        if p.commands() {
-            let target = p.target();
-            let domains = f.robot.domains_in_use();
-            let others: Vec<String> = f
-                .robot
-                .containers
-                .iter()
-                .filter(|c| c.nodes > 0 && Some(&c.container) != f.robot.container.as_ref())
-                .map(|c| c.container.name.clone())
-                .collect();
-            let container_open = target.container.is_none();
-            // Until now it was DDS, which says nothing about containers: one
-            // that is found now need not be what was connected.
-            let moved = container_open
-                && f.robot.container.is_some()
-                && target.domain.is_some()
-                && p.source.domain.is_none();
-            // Named, and not there, while something else is.
-            let elsewhere = target != p.made_with()
-                && target
-                    .domain
-                    .is_some_and(|d| !domains.is_empty() && !domains.contains(&d));
-            if moved
-                || elsewhere
-                || target.domain.is_none() && domains.len() > 1
-                || container_open && (!others.is_empty() || f.robot.beside)
-            {
-                return Ok(ambiguous(p, at, &f, &domains, &others, t0));
-            }
+        if let Some(why) = self.uncertain(p, &f) {
+            return Ok(ambiguous(p, at, &f, why, t0));
         }
         // What was wrong is judged against the user's own environment, so
         // the report explains why ROS did not work by itself.
@@ -1369,8 +1440,10 @@ impl Engine<'_> {
                 robot: c.spec.relay.then(|| c.robot_env(&f)).flatten(),
                 robot_arch: c.spec.relay.then(|| arch(&f)).flatten(),
             });
+            p.made_in = Some(container_name(&f));
             if p.commands() {
                 p.commands_for = Some(p.made_with());
+                p.commands_host = at.host.clone();
             }
             // Only what a person just allowed is stored, never by the daemon
             // and never in place of an end they chose.
@@ -1697,6 +1770,7 @@ impl Engine<'_> {
         p.made = Some(p.asked());
         let path = f.path.as_ref().ok_or("no network path")?;
         p.verified = None;
+        p.made_in = Some(container_name(f));
         p.native = Some(Native {
             env,
             at_ms: now_ms(),
@@ -2045,11 +2119,12 @@ impl Engine<'_> {
             native,
             changes,
             source,
+            made_in,
         } = *old;
         let left = p.verified.as_ref().map(|v| v.spec.clone());
         p.remember();
         (p.mode, p.prefer_relay) = (mode, prefer_relay);
-        p.source = source;
+        (p.source, p.made_in) = (source, made_in);
         p.made = Some(p.asked());
         (p.verified, p.native) = (verified, native);
         p.requested = self.store.settings()?.requested(&p);
@@ -2211,20 +2286,29 @@ impl Engine<'_> {
         (robot, robot_arch): (&QueryEnv, Option<String>),
         dir: &Path,
     ) -> Result<Option<Trialed>, String> {
+        // What is not verified yet carries no command: only test messages, and
+        // the robot's topics. The daemon's relay does, once this is stored.
         let plan = Plan {
             spec: spec.clone(),
             robot: robot.clone(),
+            send: vec![],
+            call: vec![],
+            shape: p.shape.clone(),
+            robot_arch: robot_arch.clone(),
+            host: vec![],
+        };
+        let real = Plan {
             send: p.send.clone(),
             call: p.call.clone(),
-            shape: p.shape.clone(),
-            robot_arch,
+            host: p.commands_host.clone(),
+            ..plan.clone()
         };
         let running = |now| {
             self.store
                 .relay_status(&at.id)
                 .filter(|s| s.is_up(&s.key, now))
         };
-        if running(now_ms()).is_some_and(|s| s.key == plan.key()) {
+        if running(now_ms()).is_some_and(|s| s.key == real.key()) {
             // The daemon's own is exactly this one: test that.
             return Ok(None);
         }
@@ -2543,8 +2627,9 @@ impl Engine<'_> {
         p.made = Some(p.made());
         let (mode, send, call) = (p.mode, p.send.clone(), p.call.clone());
         let before = p.clone();
+        p.named_now = false;
         change(&mut p)?;
-        p.name_commands(&before);
+        p.name_commands(&before, &at.host);
         p.requested = self.store.settings()?.requested(&p);
         if p.watch.len() > 5 || !p.watch.iter().all(|t| valid_topic(t)) {
             return Err("at most 5 topics, each an absolute ROS name such as /camera/image".into());
@@ -2997,65 +3082,81 @@ fn refused(p: &Profile, at: &Located, t0: Instant) -> Outcome {
     }
 }
 
-/// Commands are permitted, and several ROS systems run on that computer.
-fn ambiguous(
-    p: &Profile,
-    at: &Located,
-    f: &Facts,
-    domains: &[u32],
-    containers: &[String],
-    t0: Instant,
-) -> Outcome {
-    let list = domains.iter().map(u32::to_string).collect::<Vec<_>>();
-    let mut there = vec![];
-    if let (Some(d), Some(c)) = (list.first(), &f.robot.container) {
-        if list.len() == 1 {
-            there.push(format!("in the container {}, domain {d}", c.name));
+/// Something may be sent, and it is not certain to whom. Before anything is
+/// looked at: what is stored says so. Changes the profile only to answer what a
+/// person says by connecting.
+fn withheld(p: &mut Profile, at: &Located, background: bool) -> Option<String> {
+    if !p.commands() {
+        return None;
+    }
+    let what: Vec<&str> = p.send.iter().chain(&p.call).map(String::as_str).collect();
+    let what = what.join(", ");
+    let again = format!("name it again with `lablink ros connect {} --send TOPIC` (or `--call NAME`), or give it up with `--send none --call none`", at.id);
+    if background {
+        // By itself LabLink never decides where commands go.
+        return (!p.established() || p.conflict()).then(|| format!("what may be sent ({what}) waits until you connect: it is not established for which ROS system it is"));
+    }
+    if at.host.is_empty() {
+        return Some(format!("the host key of {} cannot be read, so it is not certain that it is the computer that what may be sent ({what}) is for", at.id));
+    }
+    if p.commands_for.is_none() {
+        // Made by a version that did not note it: from here on this choice.
+        p.commands_for = Some(p.source.clone());
+        p.commands_host = at.host.clone();
+    }
+    if !crate::same_host(&p.commands_host, &at.host) {
+        return Some(format!("{} has another host key than the computer that what may be sent ({what}) was permitted for; {again}", at.id));
+    }
+    p.conflict().then(|| {
+        let c = p.target();
+        format!("what may be sent ({what}) was permitted for {}, and another ROS system is chosen now; {again}", c.describe())
+    })
+}
+
+/// Nothing was connected, and a person has to say something.
+struct ActionNeeded(String);
+
+impl From<String> for ActionNeeded {
+    fn from(s: String) -> Self {
+        ActionNeeded(s)
+    }
+}
+
+impl ActionNeeded {
+    fn outcome(self, p: &Profile, at: &Located, t0: Instant) -> Outcome {
+        Outcome {
+            state: State::ActionRequired,
+            summary: format!("nothing was connected: {}", self.0),
+            needs: vec![Need {
+                permission: None,
+                what: self.0,
+            }],
+            ..unreachable(p, at, &RemoteError::Failed(String::new()), t0)
         }
-    } else if list.len() == 1 {
-        there.push(format!("in domain {}", list[0]));
     }
-    if list.len() > 1 {
-        there.push(format!("in the domains {}", list.join(", ")));
-    }
-    if f.robot.beside && containers.is_empty() {
-        let used = f.robot.container.as_ref().map_or("?", |c| &c.name);
-        there.push(format!(
-            "on the computer itself and in the container {used}"
-        ));
-    }
-    if !containers.is_empty() {
-        let used = f
-            .robot
-            .container
-            .as_ref()
-            .map_or("the computer itself", |c| &c.name);
-        there.push(format!(
-            "in {used} and in the container(s) {}",
-            containers.join(", ")
-        ));
-    }
-    if there.is_empty() {
-        there.push("in more than one place".into());
-    }
-    let there = there.join(", and ");
+}
+
+/// Several ROS systems run on that computer, or may run there, and it was not
+/// said which one is meant.
+fn ambiguous(p: &Profile, at: &Located, f: &Facts, there: String, t0: Instant) -> Outcome {
     let causes = diagnose::static_causes(f, None);
     Outcome {
-        state: State::ActionRequired,
-        summary: format!(
-            "nothing was connected: on {0} ROS runs {there}, and what you permitted to be sent could reach the wrong one; choose with `lablink ros connect {0} --domain N` or `--container NAME` (`none`: the computer's own ROS)",
-            at.id
-        ),
         causes: causes
             .into_iter()
             .filter(|c| c.code == Code::NodesDisagree && c.side == Side::Robot)
             .collect(),
-        needs: vec![Need {
-            permission: None,
-            what: format!("Say which ROS system is meant: it runs {there}. In the app: Advanced connection settings, ROS on the device."),
-        }],
-        ..unreachable(p, at, &RemoteError::Failed(String::new()), t0)
+        ..ActionNeeded(format!(
+            "on {0} {there}, and what you permitted to be sent could reach the wrong one; choose with `lablink ros connect {0} --domain N` or `--container NAME` (`none`: the computer's own ROS), in the app under Advanced connection settings",
+            at.id
+        ))
+        .outcome(p, at, t0)
     }
+}
+
+/// The container the ROS system there runs in, or [`crate::store::HOST`].
+fn container_name(f: &Facts) -> String {
+    let c = f.robot.container.as_ref();
+    c.map_or(crate::store::HOST, |c| &c.name).to_string()
 }
 
 /// A relay gave way to DDS because a person connected again: what that means

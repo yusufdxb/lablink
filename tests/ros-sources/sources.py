@@ -33,10 +33,11 @@ def scenario(ws="humble", robot="humble", **kw):
 class Source(World):
     """`inner`: ROS runs in a container of that distribution on the source."""
 
-    def __init__(self, name, idx, inner=None, docker_access=True, deep=False, host_net=True, **kw):
+    def __init__(self, name, idx, inner=None, docker_access=True, deep=False, host_net=True, far_net=2, **kw):
         super().__init__(name, idx, **kw)
         self.sub, self.sub2 = f"10.215.{idx}", f"10.216.{idx}"
         self.inner, self.access, self.deep, self.host_net = inner, docker_access, deep, host_net
+        self.far_net = far_net
         self.box, self.far = f"{self.rb}-box", f"{self.rb}-far"
 
     def extra(self, container):
@@ -59,7 +60,7 @@ class Source(World):
                "--network", f"container:{self.rb}" if self.host_net else self.net2, "--pid", f"container:{self.rb}", "--ipc", "host",
                "-v", f"{base.HERE}:/h:ro", f"lablink-ros-harness:{self.inner}", "sleep", "3600")
         if self.deep:
-            sh("docker", "run", "-d", "--rm", "--init", "--name", self.far, "--network", self.net2, "--ip", f"{self.sub2}.9",
+            sh("docker", "run", "-d", "--rm", "--init", "--name", self.far, "--network", self.net2 if self.far_net == 2 else self.net, "--ip", f"{self.sub2 if self.far_net == 2 else self.sub}.9",
                "-v", f"{base.HERE}:/h:ro", f"lablink-ros-harness:{self.robot_distro}", "sleep", "3600")
         return self
 
@@ -250,7 +251,69 @@ def commands_do_not_slip_into_a_container(w, c):
     v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws"); c.ok("asks before it goes into the container", v["state"] == "action-required" and "container" in v["summary"], short(v))
     send(w); c.ok("the container got nothing", "wrong" not in w.on(w.box, "cat /tmp/inside.log", root=True).stdout)
     v = w.ros("connect", "robot", "--allow", "relay", "--container", w.box, "--domain", str(w.domain + 1)); c.ok("a domain that container does not use: asks", v["state"] == "action-required", short(v))
-    v = w.ros("connect", "robot", "--allow", "relay", "--container", w.box, "--domain", str(w.domain)); c.ok("both named: connected", v["state"] == "limited", short(v))
+    v = w.ros("connect", "robot", "--allow", "relay", "--container", w.box, "--domain", str(w.domain)); c.ok("another system without naming the topic for it: asks", v["state"] == "action-required" and "permitted for" in v["summary"], short(v))
+    v = w.ros("connect", "robot", "--allow", "relay", "--container", w.box, "--domain", str(w.domain), "--send", "/from_ws"); c.ok("both named: connected", v["state"] == "limited", short(v))
+
+
+@scenario(robot="none", inner="humble", second_net=True, host_net=False)
+def uncertain_is_not_forwarded(w, c):
+    """Final review, 1.1 and 1.4: containers whose programs do not look like nodes,
+    or that cannot be looked into; and another computer under the same name"""
+    # Like `python3 node.py` or `ros2 run`: no --ros-args.
+    w.on(w.box, f"exec env {D(w)} bash -c '. /opt/ros/humble/setup.bash; exec python3 /h/node.py >/tmp/plain.log 2>&1'", root=True, detach=True)
+    two = f"{w.rb}-two"; sh("docker", "rm", "-f", two, check=False)
+    sh("docker", "run", "-d", "--rm", "--init", "--name", two, "--label", f"llsrc={w.rb}", "--network", w.net2, "-v", f"{base.HERE}:/h:ro", "lablink-ros-harness:humble", "bash", "-c", f". /opt/ros/humble/setup.bash; ROS_DOMAIN_ID={w.domain} exec python3 /h/node.py > /tmp/two.log 2>&1"); time.sleep(3)
+    got = lambda c, f: "wrong" in w.on(c, f"cat /tmp/{f}.log", root=True, check=False).stdout
+    try:
+        v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws"); c.ok("two containers, neither looks like a robot: asks", v["state"] == "action-required", short(v))
+        send(w); c.ok("nothing was sent to either", not got(w.box, "plain") and not got(two, "two"))
+        v = w.ros("connect", "robot", "--allow", "relay", "--container", w.box, "--domain", str(w.domain)); c.ok("named: connected", v["state"] == "limited", short(v))
+        # The computer is replaced: same name and address, another key, trusted again by its owner.
+        w.on(w.rb, "rm /etc/ssh/ssh_host_*; ssh-keygen -A >/dev/null; pkill -x sshd; sleep 0.5; /usr/sbin/sshd", root=True, check=False)
+        fp = w.on(w.rb, "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub").stdout.split()[1]; w.config(f"{w.sub}.3", fp); w.on(w.ws, "pkill lablinkd; while pgrep -x lablinkd >/dev/null; do sleep 0.2; done; rm -f ~/.local/state/lablink/known_hosts", check=False); w.daemon(); time.sleep(8)
+        send(w); c.ok("the computer that took the name gets nothing", not got(w.box, "plain"), w.on(w.box, "cat /tmp/plain.log", root=True).stdout[-300:])
+        v = w.ros("connect", "robot", "--allow", "relay"); c.ok("connecting says that it is another computer", v["state"] == "action-required" and "host key" in v["summary"], short(v))
+        v = w.ros("connect", "robot", "--allow", "relay", "--send", "/from_ws"); c.ok("named again for this one: connected", v["state"] == "limited", short(v))
+        send(w, "right"); c.ok("and it arrives", "right" in w.on(w.box, "cat /tmp/plain.log", root=True).stdout)
+    finally: sh("docker", "rm", "-f", two, check=False)
+
+
+def replay(w, c, rmw):
+    """Whose data arrive: only what the robot's end can prove to be its own is
+    called live; a replay here, or another computer in the domain, is not. Only
+    Fast DDS lets it prove that, so with another DDS nothing is claimed."""
+    proof = rmw == FAST
+    w.bashrc(w.rb, "source /opt/ros/humble/setup.bash", f"export ROS_DOMAIN_ID={w.domain}", f"export RMW_IMPLEMENTATION={rmw}")
+    kill = lambda x: w.on(x, "pkill -f '[_]_node:='", root=True, check=False)
+    def look(what, live, unproven):
+        v = w.ros("connect", "robot", "--mode", "dds"); f = v.get("flow") or (v.get("transport") or {}).get("flow") or {}
+        c.ok(f"{what}: live {live}, not proven {unproven}", v["state"] in WORKS and (f.get("live"), f.get("unproven")) == (live, unproven), short(v) + str(f)); w.ros("disconnect", "robot")
+    w.node(D(w, rmw), name="replay", who=w.ws); look("only a replay on this computer", False, not proof); kill(w.ws)
+    w.on(w.far, f"exec env {D(w, rmw)} bash -c '. /opt/ros/humble/setup.bash; exec python3 /h/node.py --ros-args -r __node:=third >/dev/null 2>&1'", detach=True); time.sleep(3)
+    look("only a third computer", False, True); kill(w.far)
+    w.node(D(w, rmw)); look("only the robot", proof, not proof)
+    w.node(D(w, rmw), name="replay", who=w.ws); look("the robot and a replay of the same topic", False, True); kill(w.ws)
+    w.no_multicast(); look("only the robot, without multicast between them", proof, not proof)
+
+
+@scenario(deep=True, far_net=1)
+def whose_data_cyclone(w, c):
+    replay(w, c, CYC)
+
+
+@scenario(deep=True, far_net=1)
+def whose_data_fast(w, c):
+    replay(w, c, FAST)
+
+
+@scenario()
+def a_profile_of_0_4_6(w, c):
+    """Final review, 1.5: 0.4.6 may have moved it to another robot"""
+    w.node(D(w)); w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws")
+    w.on(w.ws, "pkill lablinkd; sleep 1; cd ~/.local/state/lablink/ros/lab+robot && python3 -c \"import json; p=json.load(open('profile.json')); [p.pop(k, None) for k in ('commands_for', 'commands_host', 'made_in')]; p['schema_version']=1; json.dump(p, open('profile.json', 'w'))\""); w.daemon(); time.sleep(10)
+    send(w); c.ok("not forwarded until a person connects", not GOT(w, "robot_talker"))
+    v = w.ros("connect", "robot"); c.ok("connecting establishes it", v["state"] == "limited", short(v)); send(w, "right")
+    c.ok("then it arrives", "right" in w.on(w.rb, "cat /tmp/robot_talker.log").stdout)
 
 
 @scenario()
@@ -363,12 +426,14 @@ def calls_by_dds(w, c):
 
 @scenario(ws="jazzy", robot="jazzy")
 def cancel_by_ctrl_c(w, c):
-    """Not a criterion: `ros2 action send_goal` of Jazzy ends without waiting for
-    its cancel request to be sent. How often does it get through?"""
+    """Jazzy's `ros2 action send_goal` cancels on Ctrl-C only a goal whose state it
+    heard after it was told that the goal is accepted: the order counts."""
     log = called(w, f"RMW_IMPLEMENTATION={CYC}", "jazzy"); w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--call", "/fibonacci"); time.sleep(2)
-    for _ in range(6): w.on(w.ws, "/ll/lablink ros exec robot -- timeout -s INT 5 ros2 action send_goal /fibonacci example_interfaces/action/Fibonacci '{order: 60}' >/dev/null 2>&1", check=False)
-    time.sleep(1); print("by relay:", log().count("CANCELED"), "of", log().count("GOAL 60"), flush=True)
-    c.ok("ran", log().count("GOAL 60") == 6, log())
+    o = w.ll("ros", "exec", "robot", "--", "timeout", "120", "python3", "/t/cancel.py", "20", check=False); c.ok("the state of every goal is known", "known 20" in o.stdout, o.stdout[-200:] + o.stderr[-300:])
+    a, b = log().count("CANCELED"), log().count("GOAL 60")
+    for _ in range(10):
+        w.on(w.ws, "/ll/lablink ros exec robot -- timeout -k 3 -s INT 8 ros2 action send_goal /fibonacci example_interfaces/action/Fibonacci '{order: 60}' >/dev/null 2>&1", check=False); time.sleep(2)
+    c.ok("Ctrl-C cancels, 10 of 10", (log().count("CANCELED") - a, log().count("GOAL 60") - b) == (10, 10), log()[-600:])
 
 
 def run_one(name, idx, bins):

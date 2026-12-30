@@ -35,6 +35,8 @@ struct World {
     /// The robot's SSH session fails like this.
     ssh: Option<RemoteError>,
     images: &'static str,
+    /// What the robot says about its containers.
+    containers: &'static str,
     log: Vec<String>,
 }
 
@@ -104,6 +106,8 @@ impl Remote for End<'_> {
                     i
                 }
             }
+        } else if s == crate::script::CONTAINERS {
+            w.containers.to_string()
         } else if s.contains("ros2 daemon") {
             assert!(
                 !self.robot,
@@ -246,6 +250,7 @@ impl Lab {
             robot_distro: Some("humble"),
             robot_env: "ROS_DOMAIN_ID=7".into(),
             delivers: true,
+            containers: "@@ll:end@@\n",
             ..Default::default()
         };
         change(&mut w);
@@ -256,6 +261,7 @@ impl Lab {
     }
     fn at() -> Located {
         Located {
+            host: vec!["SHA256:k".into()],
             id: "lab/robot".into(),
             ip: Some("10.9.0.11".parse().unwrap()),
             via_gateway: false,
@@ -1083,6 +1089,7 @@ fn a_topic_that_goes_to_the_robot_is_not_missed_here() {
         here: Default::default(),
         robot: Default::default(),
         expected: vec![],
+        relay: false,
     };
     d.robot.topics = vec![crate::probe::Topic {
         name: "/goal".into(),
@@ -1726,6 +1733,85 @@ fn a_relay_is_not_tried_again_once_dds_was_asked_for() {
         .any(|a| a.detail.contains("set to `dds` meanwhile")));
 }
 
+/// Where it is uncertain which ROS system would get it, nothing is forwarded.
+#[test]
+fn uncertainty_about_the_destination_forwards_nothing() {
+    let nav = "engine=docker\nc=nav|bridge|humble,|0|1\n@@ll:end@@\n";
+    for (there, named, ok) in [
+        ("@@ll:end@@\n", None, true),
+        ("engine=docker\n@@ll:end@@\n", None, true),
+        // A container with ROS in which no program looks like a node.
+        (nav, None, false),
+        (nav, Some("none"), true),
+        // One that cannot be looked into, or no complete answer.
+        ("unseen=0123456789ab\n@@ll:end@@\n", None, false),
+        ("unseen=0123456789ab\n@@ll:end@@\n", Some("none"), true),
+        ("contained=yes\n@@ll:end@@\n", None, false),
+        ("contained=yes\n@@ll:end@@\n", Some("none"), true),
+        ("", None, false),
+    ] {
+        let l = own();
+        l.set(|w| w.containers = there);
+        limit(&l, Some(Mode::Relay), &["/goal"]).unwrap();
+        if let Some(n) = named {
+            l.with(|e| {
+                e.configure(&Lab::at(), |p| {
+                    p.source.container = Some(n.into());
+                    Ok(())
+                })
+                .unwrap()
+            });
+        }
+        let o = l.connect(&[Permission::Relay]);
+        assert_eq!(o.state.works(), ok, "{there:?} {named:?}: {}", o.summary);
+        assert_eq!(l.profile().relay().is_some(), ok, "{there:?} {named:?}");
+        assert_eq!(ran_relay(&l), ok);
+    }
+}
+
+/// A name can be given to another computer, and the daemon decides nothing.
+#[test]
+fn commands_are_for_one_computer_and_only_a_person_says_so() {
+    let l = own();
+    limit(&l, Some(Mode::Relay), &["/goal"]).unwrap();
+    // Nobody connected yet: not by itself.
+    let o = l.with(|e| e.recover(&Lab::at(), true).unwrap());
+    assert!(!o.state.works() && !ran_relay(&l));
+    assert!(l.connect(&[Permission::Relay]).state.works());
+    assert_eq!(l.profile().relay().unwrap().host, ["SHA256:k"]);
+    l.log();
+    let at = |host: &[&str]| Located {
+        host: host.iter().map(|h| h.to_string()).collect(),
+        ..Lab::at()
+    };
+    let connect = |at: &Located| {
+        let o = ConnectOptions {
+            allow: vec![Permission::Relay],
+            ..Default::default()
+        };
+        l.with(|e| e.connect(at, &o).unwrap())
+    };
+    // Another key, none, or a new one beside the old.
+    for host in [&["SHA256:other"][..], &[], &["SHA256:k", "SHA256:z"]] {
+        let o = connect(&at(host));
+        assert_eq!(o.state, State::ActionRequired, "{host:?}");
+        assert!(o.summary.contains("host key") && !ran_relay(&l));
+    }
+    assert!(connect(&at(&["SHA256:k"])).state.works());
+    // Another system is chosen: what was permitted stays with the first.
+    l.with(|e| {
+        e.configure(&Lab::at(), |p| {
+            p.source.domain = Some(77);
+            Ok(())
+        })
+        .unwrap()
+    });
+    l.log();
+    let o = l.connect(&[Permission::Relay]);
+    assert!(o.state == State::ActionRequired && o.summary.contains("permitted for"));
+    assert!(!ran_relay(&l));
+}
+
 fn limit(l: &Lab, m: Option<Mode>, send: &[&str]) -> Result<Profile, EngineError> {
     l.with(|e| {
         e.configure(&Lab::at(), |p| {
@@ -1759,7 +1845,9 @@ fn a_limit_on_commands_is_never_traded_for_dds() {
         assert!(!l.with(|e| e.check(&Lab::at()).unwrap()).state.works());
 
         assert!(l.connect(&[Permission::Relay]).state.works());
-        assert!(l.log().contains(&"relay send=[\"/goal\"]".to_string()));
+        // The trial carries nothing that was permitted; what is stored does.
+        assert!(l.log().contains(&"relay send=[]".to_string()));
+        assert_eq!(l.profile().relay().unwrap().send, ["/goal"]);
         relay_runs(&l, true);
         assert_eq!(used(&l), Some(Effective::Relay));
         // The permission ends while DDS would work: no way round.

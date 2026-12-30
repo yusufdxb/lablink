@@ -163,6 +163,7 @@ pub fn execute(socket: &Path, cmd: Cmd, send: &(dyn Fn(Event) + Sync)) {
                     if let Some(x) = source {
                         p.source = x;
                     }
+                    p.named_now = to_robot.is_some();
                     if let Some(l) = to_robot {
                         p.send = l;
                     }
@@ -418,10 +419,15 @@ pub struct RosPanel {
     confirm_remove: Option<String>,
 }
 
-/// All that programs here may send to the robot or call there.
+/// All that programs here may send to the robot or call there, and to which of
+/// its ROS systems.
 fn named_for(p: &Profile) -> String {
     let v: Vec<&str> = p.send.iter().chain(&p.call).map(String::as_str).collect();
-    v.join(", ")
+    let to = match p.target() {
+        t if t.is_empty() => String::new(),
+        t => format!(" ({})", t.describe()),
+    };
+    format!("{}{to}", v.join(", "))
 }
 
 /// What was typed under "ROS on the device". What is no domain is none.
@@ -433,10 +439,22 @@ fn chosen(domain: &str, container: &str) -> Chosen {
     }
 }
 
+/// What is wrong with what was typed there. Never taken for "automatic": that
+/// could send commands to another ROS system than the person means.
+fn source_problem(domain: &str, container: &str) -> Option<&'static str> {
+    let (d, c) = (domain.trim(), container.trim());
+    if !d.is_empty() && chosen(d, "").domain.is_none() {
+        return Some("The ROS domain is a number from 0 to 232. Empty means automatic.");
+    }
+    (!c.is_empty() && chosen("", c).container.is_none())
+        .then_some("The container is its plain name, without a slash. Empty means automatic, none means the computer's own ROS.")
+}
+
 /// Whether the robot's own data arrives, for the row of that name.
 fn data(p: Option<&Profile>, works: bool) -> (&'static str, Level) {
     match p.filter(|_| works).and_then(|p| p.flow.as_ref()) {
         Some(f) if f.live => ("Live", Level::Good),
+        Some(f) if f.unproven => ("Arriving, sender not proven", Level::Neutral),
         Some(_) => ("Connected, nothing sent yet", Level::Warn),
         None => ("None", Level::Neutral),
     }
@@ -791,7 +809,8 @@ impl RosPanel {
             self.confirm_open = None;
             self.forwarding = None;
         }
-        let can = self.busy.is_none() && self.loaded && ready(d);
+        let wrong = source_problem(&self.domain, &self.container);
+        let can = self.busy.is_none() && self.loaded && ready(d) && wrong.is_none();
         let p = profile.as_ref();
         let works = p.is_some_and(|p| p.state.works() && p.is_fresh(now));
         let stored = p.and_then(|p| p.mode);
@@ -947,6 +966,10 @@ impl RosPanel {
         // Messages and topics share one place of a fixed height.
         fixed_height(ui, SLOT, |ui| {
             let top = ui.cursor().top();
+            if let Some(why) = wrong {
+                ui.add_space(4.0);
+                kit::notice(ui, Level::Bad, why, false);
+            }
             if let Some(e) = &self.error {
                 ui.add_space(4.0);
                 kit::notice(ui, Level::Bad, &clean(e), false);
@@ -1147,6 +1170,8 @@ impl RosPanel {
                 if ui.add_enabled(can, kit::primary(button)).clicked() {
                     // Not stored; a stored permission is `lablink ros policy`.
                     let allow = self.approve(id, perm, p.policy.granted(now_ms()));
+                    let source = self::chosen(&self.domain, &self.container);
+                    let source = (source != self.shown).then_some(source);
                     out.push(self.start(
                         id,
                         Cmd::Connect {
@@ -1156,7 +1181,7 @@ impl RosPanel {
                             mode: None,
                             send: None,
                             call: None,
-                            source: None,
+                            source,
                             open: false,
                         },
                     ));
@@ -1590,8 +1615,8 @@ impl RosPanel {
             kit::small(ui, "LabLink finds it by itself. Only for a device that runs ROS in several domains or containers.");
             kit::field(ui, "ROS domain", &mut self.domain, "Automatic");
             kit::field(ui, "Container", &mut self.container, "Automatic");
-            if !self.domain.trim().is_empty() && chosen(&self.domain, "").domain.is_none() {
-                kit::small(ui, "A ROS domain is a number from 0 to 232.");
+            if let Some(why) = source_problem(&self.domain, &self.container) {
+                kit::status_line(ui, Level::Bad, why);
             }
         });
         ui.add_space(4.0);
@@ -2545,6 +2570,23 @@ mod tests {
             panic!()
         };
         assert_eq!(mode, None);
+    }
+
+    /// Text that is no domain and no container is an error, not "automatic".
+    #[test]
+    fn what_was_typed_wrong_is_not_automatic() {
+        for (d, c, ok) in [
+            ("", "", true),
+            (" 7 ", "nav", true),
+            ("", "none", true),
+            ("300", "", false),
+            ("7a", "", false),
+            ("-1", "", false),
+            ("", "/nav", false),
+            ("7", "a b", false),
+        ] {
+            assert_eq!(source_problem(d, c).is_none(), ok, "{d:?} {c:?}");
+        }
     }
 
     /// What may be sent goes to the ROS system that is shown.

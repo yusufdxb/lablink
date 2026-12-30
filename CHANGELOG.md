@@ -10,11 +10,21 @@ Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
 
 ### Behaviour changes
 
-- `ros connect` with `--send` or `--call` to a computer on which ROS runs in more
-  than one domain ends with ACTION REQUIRED (exit 7) until you name one with
-  `--domain N`, unless the connection was made before. Until now it took the
-  domain with the most nodes at that moment, which could be another robot's.
-  Use `--domain N` in scripts for such computers.
+- **Nothing is sent to a robot until it is certain which one.** `ros connect` with
+  `--send` or `--call` ends with ACTION REQUIRED (exit 7) when ROS runs on that
+  computer in several domains, in several containers, in a container and on the
+  computer itself, or when containers run there that LabLink cannot look into.
+  Until now it took the domain with the most nodes at that moment, which could
+  be another robot's. Use `--domain N` and `--container NAME` (or `none`) in
+  scripts for such computers.
+- Choosing another ROS system, or trusting a new host key of the computer, does
+  not take along what may be sent: name it again with `--send` or `--call`.
+- Connections made with `--send` by 0.4.6 or older wait until you connect once.
+  Until then the background service does not start their relay.
+- A connection with `--send`, `--call` or a chosen container is stored in a form
+  that 0.4.6 refuses to read. After going back to 0.4.6, disconnect and connect.
+
+  Details: [where commands go](docs/ROS.md#where-commands-go).
 
 ### Added
 
@@ -48,10 +58,15 @@ Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
   is gone and one other is in use.
 - Security updates of two libraries that only the desktop app uses, for screen
   readers: zbus (RUSTSEC-2026-0740) and zvariant (RUSTSEC-2026-0741).
-- What may be sent to a robot could reach another ROS system on the same
-  computer in more ways: when `--domain` or `--container` came together with
-  `--send`, after connecting again by hand, and when ROS ran in a container and
-  on the computer itself. It is bound to one domain and one container now.
+- What may be sent to a robot could reach another ROS system in more ways: when
+  `--domain` was given, after connecting again by hand, with ROS in containers,
+  while a relay was tested, and when the name stood for another computer. It is
+  bound to one computer, domain and container now.
+- App: text that is not a ROS domain or a container name was taken for
+  "automatic". It is an error now, and nothing starts.
+- "Live data arrives" was also said for data that a program on this computer
+  published, such as a bag that is played. The result says now when the origin
+  is not proven, which over Cyclone DDS is always so.
 - The helper that `ros2` leaves running was not recognized with current ROS
   releases, so `ros check` never named an outdated one.
 - ROS Connect said CONNECTED in domain 0 when the nodes ran under another

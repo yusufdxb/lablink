@@ -273,23 +273,38 @@ impl Container {
     }
 }
 
-/// The containers of a machine that have ROS: `c=<name>|<network>|<distros>|<nodes>`.
-/// Looks, and starts nothing that stays.
+/// The containers of a machine that have ROS:
+/// `c=<name>|<network>|<distros>|<nodes>|<programs in a ROS environment>`.
+/// `unseen=`: a container that runs there and could not be looked into. Looks,
+/// and starts nothing that stays.
 pub const CONTAINERS: &str = r#"LC_ALL=C; export LC_ALL
-look='d=; for x in /opt/ros/*/setup.bash; do [ -f "$x" ] || continue; x=${x%/setup.bash}; d="$d${x##*/},"; done; n=0; for p in /proc/[0-9]*; do tr "\0" "\n" < "$p/cmdline" 2>/dev/null | grep -qxF -e --ros-args && n=$((n+1)); done; echo "$d|$n"'
+look='d=; for x in /opt/ros/*/setup.bash; do [ -f "$x" ] || continue; x=${x%/setup.bash}; d="$d${x##*/},"; done; n=0; m=0; for p in /proc/[0-9]*; do [ "$p" = "/proc/$$" ] && continue; tr "\0" "\n" < "$p/cmdline" 2>/dev/null | grep -qxF -e --ros-args && n=$((n+1)); tr "\0" "\n" < "$p/environ" 2>/dev/null | grep -q "^AMENT_PREFIX_PATH=." && m=$((m+1)); done; echo "look|$d|$n|$m"'
+seen=" "
 for e in docker podman; do
   command -v $e >/dev/null 2>&1 || continue
-  l=$(timeout 10 $e ps --format '{{.Names}}' 2>&1) || { case "$l" in *denied*) echo "denied=$e";; esac; continue; }
+  l=$(timeout 10 $e ps --no-trunc --format '{{.ID}} {{.Names}}' 2>&1) || continue
   echo "engine=$e"
-  echo "$l" | head -n 15 | while IFS= read -r n; do
+  i=0
+  while read -r id n; do
     n=${n%%,*}; [ -n "$n" ] || continue
-    r=$(timeout 10 $e exec "$n" sh -c "$look" </dev/null 2>/dev/null | head -n 1)
-    case "$r" in *,*\|*) echo "c=$n|$($e inspect -f '{{.HostConfig.NetworkMode}}' "$n" 2>/dev/null)|$r";; esac
-  done
+    i=$((i+1)); if [ $i -gt 30 ]; then echo "unseen=more"; break; fi
+    r=$(timeout 10 $e exec "$n" sh -c "$look" </dev/null 2>/dev/null | grep '^look|' | head -n 1)
+    seen="$seen$(echo "$id" | cut -c1-12) "
+    case "$r" in
+      "look||0|0") ;;
+      look*) echo "c=$n|$($e inspect -f '{{.HostConfig.NetworkMode}}' "$n" 2>/dev/null)${r#look}";;
+      *) echo "unseen=$n";;
+    esac
+  done <<EOF
+$l
+EOF
 done
 # Seen from outside, also without access to the engine.
 for p in /proc/[0-9]*; do
   tr '\0' '\n' < "$p/cmdline" 2>/dev/null | grep -qxF -e --ros-args && grep -qE '(docker|libpod|containerd)' "$p/cgroup" 2>/dev/null && { echo contained=yes; break; }
+done
+for i in $(cat /proc/[0-9]*/cgroup 2>/dev/null | grep -oE '(docker|libpod|containerd|crio)[-/:][0-9a-f]{12}' | sed 's/.*[-/:]//' | sort -u | head -n 60); do
+  case "$seen" in *" $i "*) ;; *) echo "unseen=$i";; esac
 done
 echo @@ll:end@@
 "#;

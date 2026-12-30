@@ -238,12 +238,12 @@ lablink ros connect robot --call none        # withdraw
   ARM64). At most 60 services, 32 MB for one request or answer.
 - The first `ros2 param` or `ros2 node` command may say "Node not found" while
   `ros2` starts its helper; the next one works, as without LabLink.
-- What may be sent belongs to one ROS system, its domain and container. LabLink
-  never takes it to another one: name that one with `--domain` or `--container`,
-  or permit it again after `ros disconnect`.
-- `ros2 action send_goal` of Jazzy ends on Ctrl-C without waiting for its own
-  cancel request to leave; 3 of 12 did not get through in our tests. Programs
-  that wait for the answer always got it.
+- What may be sent belongs to one ROS system on one computer:
+  [where commands go](#where-commands-go).
+- `ros2 action send_goal` of Jazzy ends on Ctrl-C with "Executor is already
+  spinning" right after its cancel request, also without LabLink, and does not
+  wait for the answer. Whether a goal was canceled is known only to a program that
+  waits for it. Do not use Ctrl-C there as a stop.
 
 ## Which ROS on that computer
 
@@ -258,13 +258,20 @@ or industrial computer, a simulator, a bag that is played. What it looks at:
 | In a Docker or Podman container | Used if the login may use the engine; the test and the relay then run inside. With `--network host` DDS works too, with a network of its own only the relay does. If the login may not use the engine, the result says so |
 | Nodes of another account, such as a system service | Their domain is read from the UDP ports that are open. Their other settings cannot be read |
 | No nodes at all, but another computer's data arrive there | Direct DDS is tried; if those nodes do not reach this computer, the relay passes on what arrives there |
-| Several domains or containers | The one most nodes use, and the result names the others. The connection then stays with it. With `--send` or `--call` LabLink does not guess: it asks for `--domain N`. `--domain N`, `--container NAME` choose, `--container none` the computer's own ROS; `auto` lets LabLink look again. While something may be sent, `auto` stays with the system it was permitted for |
+| Several domains or containers | The one most nodes use, and the result names the others. The connection then stays with it. `--domain N`, `--container NAME` choose, `--container none` the computer's own ROS; `auto` lets LabLink look again. With `--send` or `--call` LabLink does not guess: [where commands go](#where-commands-go) |
 
 A result also says whether **the source's own data** arrives. Test messages show
 that the way is open; `live data arrives (/scan)` shows that there is something
 on it. "Only test messages so far" means that nothing was published in those
 seconds. If a topic speaks there and does not arrive here, it is not called
-connected. In the app this is the row *ROS data*.
+connected. "It is not proven that the robot itself publishes them": messages come in
+here, and the source's own publishers could not be told from others in the same
+domain, for example a bag that is played on this computer. Only Fast DDS writes
+the machine into a publisher's id, so over Cyclone DDS this is always the
+answer. By relay it means the data in the source's ROS domain, wherever in it
+they are published. In the app this is the row *ROS data*. It describes the
+moment of the test and is no login: without ROS security a publisher can
+pretend to be another.
 
 ## Several robots
 
@@ -279,7 +286,7 @@ that network and says so whenever two connected robots use the same domain.
 One machine can run several ROS systems as well. LabLink follows the one most
 of its nodes belong to, which on a shared workstation may be somebody else's;
 `ros check` then lists `nodes-disagree`. Look at the domain in the result
-before you use the connection, above all before `--send`.
+before you use the connection. With `--send` LabLink asks which one you mean.
 
 ## Who can command a robot
 
@@ -287,6 +294,39 @@ before you use the connection, above all before `--send`.
 |---|---|
 | `dds`, `direct`, or ROS without LabLink | **Everybody who can send UDP to the robot, or to a computer in its domain.** DDS has no login. A domain number is not a password, and neither is a hidden topic name. LabLink configures DDS and does not change this. If others share the network, use ROS security (SROS 2) on the robot, a network of its own, or the relay |
 | `relay` | Whoever may log in to the robot by SSH, and on this computer your account's programs that have the connection's keys; only on topics named with `--send`, and until the permission ends |
+
+### Where commands go
+
+What you name with `--send` or `--call` is for one ROS system: a computer, by its
+pinned host key, a ROS domain on it, and a container on it or the computer
+itself. `ros status` prints it. LabLink sends nothing until all of that is
+certain, and never decides it for you:
+
+- **It is uncertain, so LabLink asks** (ACTION REQUIRED, exit 7, nothing is sent):
+  ROS runs there in several domains, in several containers, or in one and on the
+  computer itself; containers run there that LabLink may not or cannot look into;
+  the domain or container you named is not there. Answer with `--domain N` and
+  `--container NAME`, or `--container none` for the computer itself.
+- **Another system is chosen later:** what was permitted stays with the first
+  one. Name it again, `--send` or `--call` together with the new choice.
+- **The computer has another host key than before,** also after you trusted the
+  new one: name it again.
+- **Connections made with `--send` by 0.4.6 or older** have no note of whom it was
+  for. They wait until you connect once; the background service does not start
+  their relay.
+- While LabLink tests a relay, it carries no commands. They start when the
+  test has shown which system is at the other end.
+
+What this does not do:
+
+- **All nodes in one domain that reach each other are one ROS system.** Two
+  containers on the host network, or on one Docker network, with the same domain
+  hear the same topics, and so do robots on one network. LabLink sees that
+  containers are there, not that they share a network. Give them different
+  domains.
+- A container is known by its name. A new container with the same name is the
+  same one for LabLink.
+- It does not know what your nodes do with a command.
 
 ### A limit on commands
 

@@ -213,6 +213,9 @@ pub struct Flow {
     /// A message of the robot's own topics arrived too.
     #[serde(default)]
     pub live: bool,
+    /// Messages of its topics arrived, and not proven from whom.
+    #[serde(default)]
+    pub unproven: bool,
 }
 
 /// One connection as every client shows it.

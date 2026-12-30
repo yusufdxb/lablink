@@ -118,21 +118,31 @@ pub struct Contained {
     #[serde(flatten)]
     pub container: script::Container,
     pub distros: Vec<String>,
+    /// Programs started as ROS nodes.
     pub nodes: u32,
+    /// Programs in a ROS environment, whatever they are.
+    pub programs: u32,
 }
 
 /// Output of [`script::CONTAINERS`]: the containers, and whether nodes run in
 /// one that cannot be entered.
-pub fn parse_containers(out: &str) -> (Vec<Contained>, bool) {
+///
+/// The third: something runs in containers that could not be looked into, or the
+/// answer is not complete, so that other ROS systems may be there.
+pub fn parse_containers(out: &str) -> (Vec<Contained>, bool, bool) {
     let (mut v, mut engine, mut contained) = (vec![], None, false);
+    let mut unseen = !out.lines().any(|l| l == script::END);
     for l in out.lines() {
         if let Some(e) = l.strip_prefix("engine=") {
             engine = Some(e.trim().to_string());
         } else if l == "contained=yes" {
             contained = true;
+        } else if l.starts_with("unseen=") {
+            unseen = true;
         } else if let (Some(c), Some(e)) = (l.strip_prefix("c="), &engine) {
             let f: Vec<&str> = c.split('|').collect();
-            let [name, network, distros, nodes] = f[..] else {
+            let [name, network, distros, nodes, env] = f[..] else {
+                unseen = true;
                 continue;
             };
             let container = script::Container {
@@ -140,7 +150,10 @@ pub fn parse_containers(out: &str) -> (Vec<Contained>, bool) {
                 name: name.to_string(),
                 host_network: network == "host",
             };
-            if container.valid() && v.len() < 15 {
+            // These two words mean something else where a name is given.
+            if !container.valid() || [crate::store::HOST, "auto"].contains(&name) {
+                unseen = true;
+            } else {
                 v.push(Contained {
                     container,
                     distros: distros
@@ -149,13 +162,14 @@ pub fn parse_containers(out: &str) -> (Vec<Contained>, bool) {
                         .map(str::to_string)
                         .collect(),
                     nodes: nodes.trim().parse().unwrap_or(0),
+                    programs: env.trim().parse().unwrap_or(0),
                 });
             }
         }
     }
     // Entered or not, one that can be is the better answer.
     let shut = contained && v.is_empty();
-    (v, shut)
+    (v, shut, unseen)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -204,6 +218,8 @@ pub struct Inspection {
     pub contained: bool,
     /// ROS runs on the computer itself, too, apart from this container.
     pub beside: bool,
+    /// Something runs in containers there that LabLink cannot look into.
+    pub unseen: bool,
     /// Containers with ROS, when the account may use the engine.
     pub containers: Vec<Contained>,
     pub notes: Vec<String>,
@@ -488,6 +504,7 @@ fn facts(
         container: None,
         contained: false,
         beside: false,
+        unseen: false,
         containers: vec![],
         notes,
         duration_ms: 0,
@@ -872,16 +889,25 @@ mod tests {
 
     #[test]
     fn containers_with_ros() {
-        let (v, shut) = parse_containers("engine=docker\nc=nav|host|humble,|3\nc=db;rm|bridge|jazzy,|1\nc=cam|bridge|jazzy,|0\ncontained=yes\n@@ll:end@@\n");
-        assert_eq!(v.len(), 2, "a name that is none is left out");
+        let (v, shut, unseen) = parse_containers("engine=docker\nc=nav|host|humble,|3|4\nc=cam|bridge|jazzy,|0|2\ncontained=yes\n@@ll:end@@\n");
+        assert_eq!(v.len(), 2);
         assert!(v[0].container.host_network && !v[1].container.host_network);
-        assert_eq!(
-            (v[0].nodes, v[0].distros[0].as_str(), shut),
-            (3, "humble", false)
-        );
-        let (v, shut) = parse_containers("denied=docker\ncontained=yes\n");
-        assert!(v.is_empty() && shut);
-        assert!(!parse_containers("engine=docker\n").1);
+        assert_eq!((v[0].nodes, v[1].programs), (3, 2));
+        assert!(!shut && !unseen);
+        let of = |t: &str| {
+            let (v, shut, unseen) = parse_containers(t);
+            (v.len(), shut, unseen)
+        };
+        assert_eq!(of("contained=yes\n@@ll:end@@\n"), (0, true, false));
+        assert_eq!(of("engine=docker\n@@ll:end@@\n"), (0, false, false));
+        // Whatever could not be seen in full is said.
+        for t in ["engine=docker\n", "unseen=1\n@@ll:end@@\n"] {
+            assert_eq!(of(t), (0, false, true));
+        }
+        for name in ["db;rm", "none", "auto"] {
+            let t = format!("engine=docker\nc={name}|host|humble,|1|1\n@@ll:end@@\n");
+            assert_eq!(of(&t), (0, false, true), "{name}");
+        }
         let c = script::Container {
             engine: "docker".into(),
             name: "nav".into(),

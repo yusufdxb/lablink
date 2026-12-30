@@ -287,14 +287,20 @@ try:
     BIG = ("Image", "PointCloud", "Grid", "Map", "Mesh", "Marker", "Depth", "Tensor")
     FIRST = ("Clock", "LaserScan", "Imu", "Odometry", "JointState", "TFMessage", "BatteryState", "String")
 
-    def machine(i):
-        return bytes(i.endpoint_gid[2:4])
+    # Whose publisher is it? Fast DDS writes the machine into its id. Others do
+    # not, and what is not known is not claimed.
+    def gid(i):
+        return bytes(i.endpoint_gid[:16])
 
-    # Fast DDS writes the machine into every publisher's id: what this computer
-    # publishes itself, a bag for example, is not the robot's. Cyclone DDS does
-    # not say. By relay this computer's own topics are not in this domain.
-    ids = {machine(i) for i in node.get_publishers_info_by_topic(C["tx"])}
-    mine = (lambda i: machine(i) in ids) if C["side"] == "here" and not C["relay"] and "fastrtps" in R["rmw"] else (lambda i: False)
+    fast = "fastrtps" in R["rmw"]
+    machines = {gid(i)[:4] for i in node.get_publishers_info_by_topic(C["tx"])}
+
+    def local(i):
+        """It is known to be published on this computer."""
+        return fast and gid(i)[:4] in machines
+
+    def mine(i):
+        return C["side"] == "here" and not C["relay"] and local(i)
 
     def listenable():
         out = []
@@ -312,6 +318,7 @@ try:
 
     if R["small_rx"]:
         from rosidl_runtime_py.utilities import get_message
+        who = {}
         ears2, end = {}, time.monotonic() + float(C["live_s"])
         looked = 0.0
         while time.monotonic() < end and not any(w["received"] for w in R["live"]):
@@ -322,6 +329,7 @@ try:
                     if name in ears2 or len(ears2) >= 4:
                         continue
                     w = {"topic": name, "type": t, "received": 0, "publishers": len(infos), "error": None}
+                    who[name] = infos
                     ears2[name] = None
                     R["live"].append(w)
                     try:
@@ -340,6 +348,11 @@ try:
         # goes on speaking takes a second one.
         while C["side"] == "robot" and time.monotonic() < end and not any(w["received"] > 1 for w in R["live"]):
             ex.spin_once(timeout_sec=0.05)
+
+        for w in R["live"]:
+            now = [i for i in node.get_publishers_info_by_topic(w["topic"]) if not i.node_name.startswith("_lablink_probe_")]
+            w["gids"] = sorted({gid(i).hex() for i in who[w["topic"]] + now})[:50]
+            w["own"] = sorted({gid(i).hex() for i in who[w["topic"]] + now if local(i)})[:50]
 
     R["stage"] = "graph"
     try:

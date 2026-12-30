@@ -1501,6 +1501,10 @@ struct OfferEntry {
   int tries = 0;
 };
 
+bool ends_with(const std::string& s, const std::string& end) {
+  return s.size() >= end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0;
+}
+
 struct ImportEntry {
   std::string name;
   rclcpp::GenericPublisher::SharedPtr pub;
@@ -1510,6 +1514,7 @@ struct ImportEntry {
   std::string type;
   std::shared_ptr<Recoder> recoder;  // set once this topic turned out to need it
   bool be = false;
+  std::vector<uint8_t> state;  // here: what an action last said about its goals
 };
 
 struct ChunkBuf {
@@ -1834,6 +1839,7 @@ int main(int argc, char** argv) {
           if (deliver(imp, b + sizeof(DataHead), len - sizeof(DataHead))) {
             rx_count++;
             if (!is_probe) done_count++;
+            if (here && ends_with(imp.name, "/_action/status") && len <= SMALL_FRAME) imp.state.assign(b + sizeof(DataHead), b + len);
           } else if (!is_probe) {
             unpub_count++;
           }
@@ -1936,6 +1942,15 @@ int main(int argc, char** argv) {
         rcl_reset_error();
       }
       s.open.erase(who);
+      // Topics and answers take different ways here. A program that hears of a
+      // goal's state before it was told that the goal is accepted forgets it, and
+      // `ros2 action send_goal` then does not cancel on Ctrl-C. So once more.
+      if (ends_with(s.name, "/_action/send_goal")) {
+        std::string topic = s.name.substr(0, s.name.size() - std::strlen("send_goal")) + "status";
+        for (auto& kv : imports) {
+          if (kv.second.name == topic && kv.second.pub && !kv.second.state.empty()) deliver(kv.second, kv.second.state.data(), kv.second.state.size());
+        }
+      }
     }
   };
   // The robot: what may be called and is there.

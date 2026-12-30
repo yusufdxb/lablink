@@ -291,6 +291,10 @@ pub struct Watched {
     pub type_name: Option<String>,
     pub publishers: u32,
     pub received: u32,
+    /// Ids of its publishers, and of those that this machine can prove to be
+    /// programs of its own.
+    pub gids: Vec<String>,
+    pub own: Vec<String>,
     /// `no-publisher`, `missing-type` or `failed`.
     pub error: Option<String>,
     pub detail: Option<String>,
@@ -358,6 +362,9 @@ pub struct Delivery {
     /// query found them.
     #[serde(default)]
     pub expected: Vec<String>,
+    /// Through LabLink's relay, not by DDS.
+    #[serde(default)]
+    pub relay: bool,
 }
 
 /// What was heard of the robot's own topics.
@@ -365,6 +372,9 @@ pub struct Delivery {
 pub enum Live {
     /// A message of this topic arrived here.
     Arrives(String),
+    /// Messages of this topic arrived, but it is not proven that the robot
+    /// publishes them: another computer in the domain, or a program here, may.
+    Unproven(String),
     /// Messages of this topic were heard on the robot, none arrived here.
     Lost(String),
     /// These topics have publishers, but nobody heard a message.
@@ -378,6 +388,7 @@ impl Live {
     pub fn describe(&self) -> String {
         match self {
             Live::Arrives(t) => format!("live data arrives ({t})"),
+            Live::Unproven(t) => format!("messages arrive on {t}; it is not proven that the robot itself publishes them, another program in this ROS domain may"),
             Live::Lost(t) => format!("{t} speaks on the robot and does not arrive here"),
             Live::Silent(t) => format!(
                 "only test messages so far: no message of {} was seen here yet",
@@ -408,11 +419,12 @@ impl Delivery {
             large: self.large(),
             rtt_us: self.here.rtt_us.or(self.robot.rtt_us),
             live: matches!(self.live(), Live::Arrives(_)),
+            unproven: matches!(self.live(), Live::Unproven(_)),
         }
     }
     /// A topic was heard there and not here, if only once: look longer.
     pub fn suspect(&self) -> bool {
-        !matches!(self.live(), Live::Arrives(_))
+        !matches!(self.live(), Live::Arrives(_) | Live::Unproven(_))
             && self.robot.live.iter().any(|r| {
                 let here = |h: &Watched| h.topic == r.topic && h.error.is_none();
                 r.received > 0 && self.here.live.iter().any(here)
@@ -421,23 +433,28 @@ impl Delivery {
 
     /// Whether the robot's own data arrives.
     pub fn live(&self) -> Live {
+        // By relay all that is offered here was read in the robot's own ROS
+        // domain, through the session with that computer.
+        let relay = self.relay;
         // Not whatever else speaks here: a bag, or a node of this computer.
-        let theirs = |t: &str| {
-            self.robot.live.iter().any(|w| w.topic == t)
-                || self
-                    .robot
-                    .topics
-                    .iter()
-                    .any(|x| x.name == t && !x.pubs.is_empty())
+        // Every publisher of the topic has to be one that the robot's end knows
+        // to be a program of its own.
+        let robots = |h: &Watched| {
+            let own = self.robot.live.iter().find(|w| w.topic == h.topic);
+            !h.gids.is_empty() && own.is_some_and(|w| h.gids.iter().all(|g| w.own.contains(g)))
         };
-        let heard = self
+        let heard = |h: &&Watched| h.received > 0;
+        if let Some(h) = self
             .here
             .live
             .iter()
-            .find(|w| w.received > 0 && theirs(&w.topic))
-            .map(|w| w.topic.clone());
-        if let Some(t) = heard {
-            return Live::Arrives(t);
+            .filter(heard)
+            .find(|h| relay || robots(h))
+        {
+            return Live::Arrives(h.topic.clone());
+        }
+        if let Some(h) = self.here.live.iter().find(heard) {
+            return Live::Unproven(h.topic.clone());
         }
         // Heard there while this computer listened to the same topic.
         let lost = self.robot.live.iter().find(|r| {
@@ -625,6 +642,7 @@ pub fn run_delivery(
         here: bounded(payload(a)?),
         robot: bounded(payload(b)?),
         expected: p.expected.clone(),
+        relay: matches!(&p.here, HereEnv::Managed(s, _) if s.relay),
     })
 }
 
@@ -810,6 +828,7 @@ mod tests {
             here: DeliverySide::default(),
             robot: DeliverySide::default(),
             expected: vec![],
+            relay: false,
         };
         d.here.small_rx = 5;
         assert!(!d.both_ways());
@@ -845,16 +864,44 @@ mod tests {
                 here: side(here),
                 robot: side(robot),
                 expected: vec![],
+                relay: false,
             }
             .live()
         };
+        let p = |t: &str, n: u32, gids: &[&str], own: &[&str]| Watched {
+            gids: gids.iter().map(|g| g.to_string()).collect(),
+            own: own.iter().map(|g| g.to_string()).collect(),
+            ..w(t, n)
+        };
         assert_eq!(live(vec![], vec![]), Live::Nothing);
+        // The robot proves that the only publisher is its own.
         assert_eq!(
-            live(vec![w("/scan", 1)], vec![w("/scan", 0)]),
+            live(
+                vec![p("/scan", 1, &["a"], &[])],
+                vec![p("/scan", 0, &["a"], &["a"])]
+            ),
             Live::Arrives("/scan".into())
         );
-        // A bag that plays on this computer is not the robot.
-        assert!(matches!(live(vec![w("/scan", 9)], vec![]), Live::Silent(_)));
+        // A bag that plays somewhere else, alone or beside the robot, and a
+        // robot that cannot tell: messages, and no claim whose they are.
+        for (here, robot, own) in [
+            (vec!["b"], vec!["b"], vec![]),
+            (vec!["a", "b"], vec!["a", "b"], vec!["a"]),
+            (vec!["a"], vec!["a"], vec![]),
+            (vec![], vec!["a"], vec!["a"]),
+        ] {
+            assert_eq!(
+                live(
+                    vec![p("/scan", 9, &here, &[])],
+                    vec![p("/scan", 9, &robot, &own)]
+                ),
+                Live::Unproven("/scan".into())
+            );
+        }
+        assert_eq!(
+            live(vec![w("/scan", 9)], vec![]),
+            Live::Unproven("/scan".into())
+        );
         assert_eq!(
             live(vec![w("/scan", 0)], vec![w("/scan", 9)]),
             Live::Lost("/scan".into())

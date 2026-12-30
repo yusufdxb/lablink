@@ -26,6 +26,7 @@ fn machine(name: &str, ip: &str, distro: &str) -> Inspection {
         container: None,
         contained: false,
         beside: false,
+        unseen: false,
         containers: vec![],
         device: name.into(),
         host: Host {
@@ -323,6 +324,7 @@ fn delivered() -> Delivery {
         here: s.clone(),
         robot: s,
         expected: vec![],
+        relay: false,
     }
 }
 
@@ -448,6 +450,7 @@ fn announced_addresses_are_compared_with_the_path() {
         here: DeliverySide::default(),
         robot: DeliverySide::default(),
         expected: vec![],
+        relay: false,
     };
     d.robot.announced = vec![announced("10.9.0.11", &["10.9.0.11", "172.17.0.1"])];
     assert!(locators(&f, &d).is_empty(), "one that is right is enough");
@@ -489,6 +492,7 @@ fn discovery_and_delivery_are_told_apart() {
                 ..Default::default()
             },
             expected: vec![],
+            relay: false,
         };
         delivery_causes(&f, true, &Ok(d), None)
             .into_iter()

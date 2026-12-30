@@ -308,6 +308,9 @@ pub struct Plan {
     /// The robot's processor, as `uname -m` says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub robot_arch: Option<String>,
+    /// With commands: the keys of the computer they were permitted for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host: Vec<String>,
 }
 
 /// What the user asked to save on the link. It concerns only what the robot
@@ -529,6 +532,12 @@ struct Running {
 
 impl Relay for SshRelay<'_> {
     fn start(&self, device: &str, plan: &Plan, dir: &Path) -> Result<Box<dyn Session>, String> {
+        if !(plan.send.is_empty() && plan.call.is_empty()) {
+            let now = crate::host_keys(self.client, device);
+            if !crate::same_host(&plan.host, &now) {
+                return Err(crate::OTHER_HOST.into());
+            }
+        }
         let programs = plan.helpers();
         let (ssh_bin, ssh_args) = lablink_doctor::pinned_stream_command(
             self.client,
@@ -726,6 +735,7 @@ mod tests {
             robot: QueryEnv::new("humble"),
             send: vec!["/from_ws".into()],
             call: vec![],
+            host: vec![],
             shape: Shape::default(),
             robot_arch: Some("aarch64".into()),
         }
