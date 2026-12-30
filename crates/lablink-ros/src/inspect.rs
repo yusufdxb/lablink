@@ -263,6 +263,15 @@ impl Inspection {
             .collect()
     }
 
+    /// A domain in use that no readable node and no left-over helper explains:
+    /// that of a program whose settings cannot be read.
+    pub fn others_seen(&self) -> bool {
+        let read = self.read_domains();
+        beside_helpers(&self.domains, &self.daemons)
+            .keys()
+            .any(|d| !read.contains(d))
+    }
+
     /// Every domain ROS uses there, as far as it can be seen.
     pub fn domains_in_use(&self) -> Vec<u32> {
         let mut v = self.read_domains();

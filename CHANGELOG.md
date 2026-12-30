@@ -18,8 +18,8 @@ Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
   be another robot's. Use `--domain N` and `--container NAME` (or `none`) in
   scripts for such computers.
 - Choosing another ROS system, or trusting a new host key of the computer, does
-  not take along what may be sent: name it again with `--send` or `--call`. What
-  is not named then is no longer permitted.
+  not take along what may be sent: name it again with `--send` or `--call`. If
+  both were used, both have to be named (`none` gives one up).
 - Connections made with `--send` by 0.4.6 or older wait until you connect once.
   Until then the background service does not start their relay.
 - A connection with `--send`, `--call` or a chosen container is stored in a form

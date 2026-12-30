@@ -1859,20 +1859,32 @@ fn on(host: &str) -> Located {
 
 /// `ros connect --send ... --call ...`, up to the connecting.
 fn name(l: &Lab, at: &Located, domain: Option<u32>, send: Option<&str>, call: Option<&str>) {
+    try_name(l, at, domain, send, call).unwrap();
+}
+
+fn try_name(
+    l: &Lab,
+    at: &Located,
+    domain: Option<u32>,
+    send: Option<&str>,
+    call: Option<&str>,
+) -> Result<Profile, EngineError> {
     l.with(|e| {
         e.configure(at, |p| {
             p.source.domain = domain.or(p.source.domain);
+            p.named_source = domain.is_some();
             (p.named_send, p.named_call) = (send.is_some(), call.is_some());
             if let Some(x) = send {
                 p.send = vec![x.into()];
+                p.send.retain(|x| x != "none");
             }
             if let Some(x) = call {
                 p.call = vec![x.into()];
+                p.call.retain(|x| x != "none");
             }
             Ok(())
         })
-        .unwrap()
-    });
+    })
 }
 
 #[test]
@@ -1924,13 +1936,25 @@ fn naming_one_list_for_another_system_does_not_move_the_other() {
     name(&l, &Lab::at(), None, None, Some("/arm"));
     let p = l.profile();
     assert!(p.relay().is_some() && p.send == ["/cmd_vel"] && p.call == ["/arm"]);
-    // Another domain, and another computer.
-    name(&l, &Lab::at(), Some(77), None, Some("/arm"));
+    // Another domain, or another computer: both are named, or nothing changes
+    // and the limit on commands stays.
+    for at in [&Lab::at(), &on("SHA256:other")] {
+        for (send, call) in [
+            (Some("/goal"), None),
+            (None, Some("/arm")),
+            (Some("none"), None),
+        ] {
+            let e = try_name(&l, at, Some(77), send, call)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("nothing was changed"), "{e}");
+            assert_eq!(l.profile().commands_for, p.commands_for);
+            assert!(l.profile().send == p.send && l.profile().call == p.call);
+        }
+    }
+    name(&l, &Lab::at(), Some(77), Some("none"), Some("/arm"));
     let p = l.profile();
     assert!(p.relay().is_none() && p.send.is_empty() && p.call == ["/arm"]);
-    name(&l, &on("SHA256:other"), None, Some("/goal"), None);
-    let p = l.profile();
-    assert!(p.relay().is_none() && p.send == ["/goal"] && p.call.is_empty());
 }
 
 fn limit(l: &Lab, m: Option<Mode>, send: &[&str]) -> Result<Profile, EngineError> {

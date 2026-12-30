@@ -161,6 +161,7 @@ pub fn execute(socket: &Path, cmd: Cmd, send: &(dyn Fn(Event) + Sync)) {
                         p.call = l;
                     }
                     if let Some(x) = source {
+                        p.named_source = true;
                         p.source = x;
                     }
                     // The dialog shows both lists and asks for both.

@@ -310,8 +310,8 @@ certain, and never decides it for you:
   `--domain N` and `--container NAME`, or `--container none` for the computer
   itself. A connection that you already have is no answer: LabLink chose it.
 - **Another system is chosen later:** what was permitted stays with the first
-  one. Name it again, `--send` or `--call` together with the new choice. What you
-  do not name then is no longer permitted, and the result says so.
+  one. Name it again together with the new choice. If you had both, name both
+  `--send` and `--call`, `none` for what you give up; else nothing is changed.
 - **The computer has another host key than before,** also after you trusted the
   new one: name it again.
 - **Connections made with `--send` by 0.4.6 or older** have no note of whom it was
@@ -342,7 +342,7 @@ native DDS it checks nothing, and does not claim to.
 - **Naming a topic rules DDS out**, in every mode, because DDS would let every
   other topic through as well. `auto` then uses a relay you permitted, or
   connects nothing and says why. `--mode dds` and `--mode direct` are refused.
-  To give the limit up: `--send none`.
+  To give the limit up: `--send none`, and `--call none` if you named calls.
 - **To only watch a robot**, use `--mode relay` and name nothing. `auto` without
   named topics may connect directly, and then nothing is limited.
 - **LabLink never goes from a relay to DDS by itself**, also not when the

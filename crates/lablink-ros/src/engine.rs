@@ -1057,6 +1057,13 @@ impl Engine<'_> {
                 ));
             }
         }
+        let named = p.source.domain.is_some() && p.source.container.is_some();
+        if r.unreadable_processes > 0 && !named && !r.others_seen() {
+            return Some(format!(
+                "{} ROS process(es) of another account run, whose domain cannot be seen",
+                r.unreadable_processes
+            ));
+        }
         // Named by the user for just this, not taken over from a connection.
         if p.source.container.is_some() && p.source.container == target.container {
             return None;
@@ -1082,12 +1089,6 @@ impl Engine<'_> {
         if r.contained && r.container.is_none() || r.unseen {
             return Some(format!(
                 "ROS is {used}, and containers run there that LabLink cannot look into"
-            ));
-        }
-        if r.unreadable_processes > 0 && r.domains.keys().all(|d| r.read_domains().contains(d)) {
-            return Some(format!(
-                "ROS is {used}, and {} ROS process(es) of another account run there whose domain cannot be seen",
-                r.unreadable_processes
             ));
         }
         if target.domain.is_some() && target.container.is_none() && inside.is_some() {
@@ -2636,9 +2637,9 @@ impl Engine<'_> {
         p.made = Some(p.made());
         let (mode, send, call) = (p.mode, p.send.clone(), p.call.clone());
         let before = p.clone();
-        (p.named_send, p.named_call) = (false, false);
+        (p.named_send, p.named_call, p.named_source) = (false, false, false);
         change(&mut p)?;
-        p.name_commands(&before, &at.host);
+        p.name_commands(&before, &at.host)?;
         p.requested = self.store.settings()?.requested(&p);
         if p.watch.len() > 5 || !p.watch.iter().all(|t| valid_topic(t)) {
             return Err("at most 5 topics, each an absolute ROS name such as /camera/image".into());
@@ -3135,7 +3136,7 @@ impl ActionNeeded {
     fn outcome(self, p: &Profile, at: &Located, t0: Instant) -> Outcome {
         Outcome {
             state: State::ActionRequired,
-            summary: match p.established() {
+            summary: match p.established() && crate::same_host(&p.commands_host, &at.host) {
                 true => format!(
                     "nothing was changed, the connection to {} stays: {}",
                     p.target().describe(),

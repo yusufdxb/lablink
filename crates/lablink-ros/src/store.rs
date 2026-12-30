@@ -252,10 +252,9 @@ pub struct Profile {
     pub named_send: bool,
     #[serde(skip)]
     pub named_call: bool,
-    /// What was permitted for another system and not named again with this
-    /// change: it is permitted no more.
+    /// The domain or the container was chosen with this change.
     #[serde(skip)]
-    pub left_behind: Vec<String>,
+    pub named_source: bool,
     /// What a relay leaves out to save bandwidth.
     #[serde(default)]
     pub shape: Shape,
@@ -324,7 +323,7 @@ impl Profile {
             made_in: None,
             named_send: false,
             named_call: false,
-            left_behind: vec![],
+            named_source: false,
             source: Chosen::default(),
             prefer_relay: false,
             mode: None,
@@ -549,8 +548,11 @@ impl Profile {
     /// Notes for which system the commands are. `before`: the profile as it
     /// was before the user's last change; `host`: the keys pinned for the
     /// computer now.
-    pub fn name_commands(&mut self, before: &Profile, host: &[String]) {
-        self.left_behind.clear();
+    ///
+    /// An error: to another system or computer goes only what is named for it,
+    /// and what is not named is not given up in silence, because with the last
+    /// name the limit on commands would go as well.
+    pub fn name_commands(&mut self, before: &Profile, host: &[String]) -> Result<(), String> {
         let send = self.named_send || self.send != before.send;
         let call = self.named_call || self.call != before.call;
         if self.commands() && !send && !call {
@@ -562,11 +564,14 @@ impl Profile {
                     c.container = self.source.container.clone();
                 }
             }
-            return;
+            return Ok(());
         }
         // Nothing chosen: the one they were for until now, else the one that
         // is connected. Of another computer nothing is known.
         let same = crate::same_host(&before.commands_host, host);
+        if before.commands() && !same && !self.named_source {
+            self.source = Chosen::default();
+        }
         let was = before.target();
         let now = match before.commands() {
             true if same => was.clone(),
@@ -591,26 +596,31 @@ impl Profile {
                 .clone()
                 .or(now.container.filter(|_| !other_domain)),
         };
-        // To another system or computer goes only what was named for it now.
         let moved = !same
             || was.domain.is_some() && was.domain != to.domain
             || was.container.is_some() && was.container != to.container;
-        if before.commands() && moved {
-            if !send {
-                self.left_behind.append(&mut self.send);
-            }
-            if !call {
-                self.left_behind.append(&mut self.call);
-            }
+        let rest: Vec<&str> = [(send, &self.send), (call, &self.call)]
+            .iter()
+            .filter(|(named, _)| !named)
+            .flat_map(|(_, l)| l.iter().map(String::as_str))
+            .collect();
+        if before.commands() && moved && !rest.is_empty() {
+            return Err(format!(
+                "nothing was changed: {} was permitted for {}{}. Name both `--send` and `--call` for another one, with `none` for what you give up",
+                rest.join(", "),
+                was.describe(),
+                if same { "" } else { " on a computer with another host key" }
+            ));
         }
         if !self.commands() {
             (self.commands_for, self.commands_host) = (None, vec![]);
             self.commands_ok = false;
-            return;
+            return Ok(());
         }
         self.commands_ok = before.commands_ok && before.commands() && same && to == was;
         self.commands_for = Some(to);
         self.commands_host = host.to_vec();
+        Ok(())
     }
 
     /// Whoever runs a relay asks here.
@@ -1411,7 +1421,7 @@ mod tests {
         let change = |p: &Profile, f: &dyn Fn(&mut Profile)| {
             let mut q = p.clone();
             f(&mut q);
-            q.name_commands(p, &host);
+            q.name_commands(p, &host).unwrap();
             (q.named_send, q.named_call) = (false, false);
             q
         };
