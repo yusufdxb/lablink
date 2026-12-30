@@ -239,7 +239,8 @@ def commands_stay_in_their_container(w, c):
     send(w); c.ok("the computer's own nodes got nothing", not GOT(w, "other")); c.ok("the container's did", "wrong" in w.on(w.box, "cat /tmp/robot_talker.log", root=True).stdout)
     w.ros("disconnect", "robot"); v = w.ros("connect", "robot", "--mode", "relay", "--allow", "relay", "--send", "/from_ws")
     c.ok("both there, nothing chosen: asks", v["state"] == "action-required" and "--container" in v["summary"], short(v))
-    v = w.ros("connect", "robot", "--allow", "relay", "--container", "none"); c.ok("the computer's own can be chosen", v["state"] == "limited", short(v))
+    v = w.ros("connect", "robot", "--allow", "relay", "--container", "none"); c.ok("without a domain: asks, a program there cannot be read", v["state"] == "action-required" and "domain" in v["summary"], short(v))
+    v = w.ros("connect", "robot", "--allow", "relay", "--container", "none", "--domain", str(w.domain)); c.ok("the computer's own can be chosen", v["state"] == "limited", short(v))
 
 
 @scenario(robot="humble", inner="humble", host_net=False, second_net=True)
@@ -273,7 +274,8 @@ def uncertain_is_not_forwarded(w, c):
         fp = w.on(w.rb, "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub").stdout.split()[1]; w.config(f"{w.sub}.3", fp); w.on(w.ws, "pkill lablinkd; while pgrep -x lablinkd >/dev/null; do sleep 0.2; done; rm -f ~/.local/state/lablink/known_hosts", check=False); w.daemon(); time.sleep(75)  # the daemon repairs by itself meanwhile
         send(w); c.ok("the computer that took the name gets nothing", not got(w.box, "plain"), w.on(w.box, "cat /tmp/plain.log", root=True).stdout[-300:])
         v = w.ros("connect", "robot", "--allow", "relay"); c.ok("connecting says that it is another computer", v["state"] == "action-required" and "host key" in v["summary"], short(v))
-        v = w.ros("connect", "robot", "--allow", "relay", "--send", "/from_ws"); c.ok("named again for this one: connected", v["state"] == "limited", short(v))
+        v = w.ros("connect", "robot", "--allow", "relay", "--send", "/from_ws"); c.ok("the choice for the other computer is no answer", v["state"] == "action-required", short(v))
+        v = w.ros("connect", "robot", "--allow", "relay", "--container", w.box, "--domain", str(w.domain), "--send", "/from_ws"); c.ok("all named again for this one: connected", v["state"] == "limited", short(v))
         send(w, "right"); c.ok("and it arrives", "right" in w.on(w.box, "cat /tmp/plain.log", root=True).stdout)
     finally: sh("docker", "rm", "-f", two, check=False)
 
