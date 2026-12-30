@@ -6,7 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
-Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
+## [0.5.0] - 2026-12-29
+
+A pre-release for Linux on x86-64: any ROS 2 computer as a source, not a
+particular robot. It closes the way by which 0.4.6 could send commands to the
+wrong robot.
 
 ### Behaviour changes
 
@@ -79,9 +83,6 @@ Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
   nodes were started before the network changed, and the relay was not offered.
 - Setting another transport while a connect was trying several relays ended in an
   error instead of a result.
-
-### Fixed
-
 - `lablink ssh --help` described another build: it said that words after `--`
   that start with `-` are ssh options. They are not, in any public version since
   0.4.4; `--ssh-opt` is for those. Only the text was wrong.
@@ -90,6 +91,22 @@ Development of 0.5.0: any ROS 2 computer as a source, not a particular robot.
 
 - [Tunnels and loops](docs/AUTOMATION.md#tunnels-and-loops): what to change in
   scripts written for versions before 0.4.4.
+
+### Known limits
+
+- LabLink is not an emergency stop.
+- Ctrl-C in Jazzy's own `ros2 action send_goal` does not cancel reliably, also
+  without LabLink; by relay its request did not leave in 2 of 30 tests.
+- Robots, containers and simulators that share a ROS domain and a network hear
+  each other, and LabLink cannot always tell them apart. Give each its own domain.
+- Over Cyclone DDS it is not proven which computer sends the data that arrives.
+- Speed over DDS against plain ROS 2, in simulation: a registered limit was missed
+  in two of three runs, by at most 0.19 ms. All rounds together are within.
+- From the download to the first message by relay took 126.8 s in our test; the
+  target was 120.
+- Not verified: a physical ARM64 computer, a physical robot, and a live ROS
+  connection from a Mac. ROS Connect was tested with simulated robots, some of
+  them on real computers and networks.
 
 ## [0.4.6] - 2026-12-28
 
@@ -783,7 +800,8 @@ Earlier in the 0.3.0 cycle:
 - LabLink no longer starts, restarts or stops a systemd user service whose
   manager runs with a different home or config directory.
 
-[Unreleased]: https://github.com/yusufdxb/lablink/compare/v0.4.6...main
+[Unreleased]: https://github.com/yusufdxb/lablink/compare/v0.5.0...main
+[0.5.0]: https://github.com/yusufdxb/lablink/releases/tag/v0.5.0
 [0.4.6]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.6
 [0.4.4]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.4
 [0.4.3]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.3

@@ -421,7 +421,7 @@ that would need a LabLink program among the robot's ROS nodes.
 Measured in simulation (a TurtleBot3 in Gazebo with Nav2, motion read from
 the physics engine; `tests/ros-campaign/sim.py`), path cut for 0.4 to 45 s:
 
-- **LabLink is not a dead man's switch.** A base that holds the last velocity
+- **LabLink is not an emergency stop and not a dead man's switch.** A base that holds the last velocity
   command keeps moving while the path is gone, for as long as it is gone.
   Nothing on the operator's side can stop it. Use a base or a node on the
   robot that stops by itself when commands end.
