@@ -308,7 +308,8 @@ certain, and never decides it for you:
   a ROS process of another account runs there and its domain cannot be seen; the
   domain or container you named is not there while others are. Answer with
   `--domain N` and `--container NAME`, or `--container none` for the computer
-  itself. A connection that you already have is no answer: LabLink chose it.
+  itself. A connection that you already have is no answer, because LabLink
+  chose it; after `ros rollback` it counts as yours.
 - **Another system is chosen later:** what was permitted stays with the first
   one. Name it again together with the new choice. If you had both, name both
   `--send` and `--call`, `none` for what you give up; else nothing is changed.
@@ -329,6 +330,9 @@ What this does not do:
   domains.
 - A computer is known by its SSH host keys. Copies of one disk image that have the
   same keys are one computer for LabLink: give each its own.
+- A domain or container that you chose for a connection that only receives stays
+  chosen under that name, also when another computer has it now. `--send` then
+  goes there. After replacing a computer, `lablink ros disconnect` it first.
 - A container is known by its name. A new container with the same name is the
   same one for LabLink.
 - It does not know what your nodes do with a command.

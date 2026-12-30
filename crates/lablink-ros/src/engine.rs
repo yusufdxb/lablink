@@ -3163,7 +3163,7 @@ fn ambiguous(p: &Profile, at: &Located, f: &Facts, there: String, t0: Instant) -
             .filter(|c| c.code == Code::NodesDisagree && c.side == Side::Robot)
             .collect(),
         ..ActionNeeded(format!(
-            "on {0} {there}, and what you permitted to be sent could reach the wrong one; choose with `lablink ros connect {0} --domain N` or `--container NAME` (`none`: the computer's own ROS), together with `--send` or `--call`, in the app under Advanced connection settings",
+            "on {0} {there}, and what you permitted to be sent could reach the wrong one; choose with `lablink ros connect {0} --domain N` and `--container NAME` (`none`: the computer's own ROS), together with `--send` or `--call`, in the app under Advanced connection settings",
             at.id
         ))
         .outcome(p, at, t0)
