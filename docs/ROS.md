@@ -241,9 +241,9 @@ lablink ros connect robot --call none        # withdraw
 - What may be sent belongs to one ROS system on one computer:
   [where commands go](#where-commands-go).
 - `ros2 action send_goal` of Jazzy ends on Ctrl-C with "Executor is already
-  spinning" right after its cancel request, also without LabLink, and does not
-  wait for the answer. Whether a goal was canceled is known only to a program that
-  waits for it. Do not use Ctrl-C there as a stop.
+  spinning" as it sends its cancel request, also without LabLink. By relay the
+  request did not leave in 2 of 30 tests. Do not use Ctrl-C there as a stop: use a
+  program that waits for the answer, which always got it (15 of 15).
 
 ## Which ROS on that computer
 
@@ -305,10 +305,13 @@ certain, and never decides it for you:
 - **It is uncertain, so LabLink asks** (ACTION REQUIRED, exit 7, nothing is sent):
   ROS runs there in several domains, in several containers, or in one and on the
   computer itself; containers run there that LabLink may not or cannot look into;
-  the domain or container you named is not there. Answer with `--domain N` and
-  `--container NAME`, or `--container none` for the computer itself.
+  a ROS process of another account runs there and its domain cannot be seen; the
+  domain or container you named is not there while others are. Answer with
+  `--domain N` and `--container NAME`, or `--container none` for the computer
+  itself. A connection that you already have is no answer: LabLink chose it.
 - **Another system is chosen later:** what was permitted stays with the first
-  one. Name it again, `--send` or `--call` together with the new choice.
+  one. Name it again, `--send` or `--call` together with the new choice. What you
+  do not name then is no longer permitted, and the result says so.
 - **The computer has another host key than before,** also after you trusted the
   new one: name it again.
 - **Connections made with `--send` by 0.4.6 or older** have no note of whom it was
@@ -324,6 +327,8 @@ What this does not do:
   hear the same topics, and so do robots on one network. LabLink sees that
   containers are there, not that they share a network. Give them different
   domains.
+- A computer is known by its SSH host keys. Copies of one disk image that have the
+  same keys are one computer for LabLink: give each its own.
 - A container is known by its name. A new container with the same name is the
   same one for LabLink.
 - It does not know what your nodes do with a command.

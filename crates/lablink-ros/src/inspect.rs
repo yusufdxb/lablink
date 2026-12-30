@@ -253,15 +253,19 @@ impl Inspection {
         !beside_helpers(&self.domains, &self.daemons).is_empty()
     }
 
-    /// Every domain ROS uses there, as far as it can be seen.
-    pub fn domains_in_use(&self) -> Vec<u32> {
-        let mut v: Vec<u32> = self
-            .processes
+    /// The domains of the nodes whose settings can be read.
+    pub fn read_domains(&self) -> Vec<u32> {
+        self.processes
             .iter()
             .filter(|p| p.is_node() && !self.daemons.iter().any(|d| d.pid == p.pid))
             .filter_map(|p| p.env.domain().ok())
             .map(|d| d.unwrap_or(0))
-            .collect();
+            .collect()
+    }
+
+    /// Every domain ROS uses there, as far as it can be seen.
+    pub fn domains_in_use(&self) -> Vec<u32> {
+        let mut v = self.read_domains();
         // `ros2` leaves a helper in whatever domain it was last used in.
         v.extend(beside_helpers(&self.domains, &self.daemons).keys());
         v.sort_unstable();

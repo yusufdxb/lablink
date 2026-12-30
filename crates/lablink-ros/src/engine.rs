@@ -1045,7 +1045,8 @@ impl Engine<'_> {
         let list = domains.iter().map(u32::to_string).collect::<Vec<_>>();
         let list = list.join(", ");
         let inside = r.container.as_ref().map(|c| c.name.as_str());
-        if target.domain.is_none() && domains.len() > 1 {
+        // Being connected to one of several is no answer: LabLink chose it.
+        if p.source.domain.is_none() && domains.len() > 1 {
             return Some(format!("ROS runs in the domains {list}"));
         }
         if let Some(d) = target.domain {
@@ -1081,6 +1082,12 @@ impl Engine<'_> {
         if r.contained && r.container.is_none() || r.unseen {
             return Some(format!(
                 "ROS is {used}, and containers run there that LabLink cannot look into"
+            ));
+        }
+        if r.unreadable_processes > 0 && r.domains.keys().all(|d| r.read_domains().contains(d)) {
+            return Some(format!(
+                "ROS is {used}, and {} ROS process(es) of another account run there whose domain cannot be seen",
+                r.unreadable_processes
             ));
         }
         if target.domain.is_some() && target.container.is_none() && inside.is_some() {
@@ -1441,9 +1448,11 @@ impl Engine<'_> {
                 robot_arch: c.spec.relay.then(|| arch(&f)).flatten(),
             });
             p.made_in = Some(container_name(&f));
-            if p.commands() {
+            if p.commands() && !o.background {
+                // A person connects, and nothing was uncertain.
                 p.commands_for = Some(p.made_with());
                 p.commands_host = at.host.clone();
+                p.commands_ok = true;
             }
             // Only what a person just allowed is stored, never by the daemon
             // and never in place of an end they chose.
@@ -2627,7 +2636,7 @@ impl Engine<'_> {
         p.made = Some(p.made());
         let (mode, send, call) = (p.mode, p.send.clone(), p.call.clone());
         let before = p.clone();
-        p.named_now = false;
+        (p.named_send, p.named_call) = (false, false);
         change(&mut p)?;
         p.name_commands(&before, &at.host);
         p.requested = self.store.settings()?.requested(&p);
@@ -3094,7 +3103,7 @@ fn withheld(p: &mut Profile, at: &Located, background: bool) -> Option<String> {
     let again = format!("name it again with `lablink ros connect {} --send TOPIC` (or `--call NAME`), or give it up with `--send none --call none`", at.id);
     if background {
         // By itself LabLink never decides where commands go.
-        return (!p.established() || p.conflict()).then(|| format!("what may be sent ({what}) waits until you connect: it is not established for which ROS system it is"));
+        return (!p.established() || p.conflict() || !crate::same_host(&p.commands_host, &at.host)).then(|| format!("what may be sent ({what}) waits until you connect: it is not established for which ROS system it is"));
     }
     if at.host.is_empty() {
         return Some(format!("the host key of {} cannot be read, so it is not certain that it is the computer that what may be sent ({what}) is for", at.id));
@@ -3126,7 +3135,14 @@ impl ActionNeeded {
     fn outcome(self, p: &Profile, at: &Located, t0: Instant) -> Outcome {
         Outcome {
             state: State::ActionRequired,
-            summary: format!("nothing was connected: {}", self.0),
+            summary: match p.established() {
+                true => format!(
+                    "nothing was changed, the connection to {} stays: {}",
+                    p.target().describe(),
+                    self.0
+                ),
+                false => format!("nothing was connected: {}", self.0),
+            },
             needs: vec![Need {
                 permission: None,
                 what: self.0,
@@ -3146,7 +3162,7 @@ fn ambiguous(p: &Profile, at: &Located, f: &Facts, there: String, t0: Instant) -
             .filter(|c| c.code == Code::NodesDisagree && c.side == Side::Robot)
             .collect(),
         ..ActionNeeded(format!(
-            "on {0} {there}, and what you permitted to be sent could reach the wrong one; choose with `lablink ros connect {0} --domain N` or `--container NAME` (`none`: the computer's own ROS), in the app under Advanced connection settings",
+            "on {0} {there}, and what you permitted to be sent could reach the wrong one; choose with `lablink ros connect {0} --domain N` or `--container NAME` (`none`: the computer's own ROS), together with `--send` or `--call`, in the app under Advanced connection settings",
             at.id
         ))
         .outcome(p, at, t0)

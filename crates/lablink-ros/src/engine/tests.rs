@@ -37,6 +37,8 @@ struct World {
     images: &'static str,
     /// What the robot says about its containers.
     containers: &'static str,
+    /// More sections of what the robot says about itself.
+    more: &'static str,
     log: Vec<String>,
 }
 
@@ -91,6 +93,7 @@ impl Remote for End<'_> {
                     true,
                     false,
                 )
+                .replace("@@ll:end@@", &format!("{}@@ll:end@@", w.more))
             } else {
                 let i = inspection(
                     w.here_distro,
@@ -251,6 +254,7 @@ impl Lab {
             robot_env: "ROS_DOMAIN_ID=7".into(),
             delivers: true,
             containers: "@@ll:end@@\n",
+            more: "",
             ..Default::default()
         };
         change(&mut w);
@@ -1769,6 +1773,40 @@ fn uncertainty_about_the_destination_forwards_nothing() {
     }
 }
 
+/// More domains than the one of the node that is known, 7, or a program whose domain cannot be seen.
+#[test]
+fn being_connected_to_one_of_several_is_no_answer() {
+    for more in [
+        "@@ll:ports@@\n7400 1\n7410 1\n8650 1\n8660 1\n",
+        "@@ll:unreadable@@\ncount=3\n",
+    ] {
+        let l = own();
+        l.set(|w| w.more = more);
+        limit(&l, Some(Mode::Relay), &[]).unwrap();
+        assert!(l.connect(&[Permission::Relay]).state.works());
+        l.log();
+        name(&l, &Lab::at(), None, Some("/goal"), None);
+        assert!(l.profile().relay().is_none());
+        let o = l.connect(&[Permission::Relay]);
+        assert_eq!(o.state, State::ActionRequired, "{more}: {}", o.summary);
+        assert!(l.profile().relay().is_none() && !ran_relay(&l));
+        // Named, with the computer itself.
+        l.with(|e| {
+            e.configure(&Lab::at(), |p| {
+                (p.source.domain, p.source.container) = (Some(7), Some("none".into()));
+                Ok(())
+            })
+            .unwrap()
+        });
+        let o = l.connect(&[Permission::Relay]);
+        assert!(
+            o.state.works() && l.profile().relay().is_some(),
+            "{more}: {}",
+            o.summary
+        );
+    }
+}
+
 /// A name can be given to another computer, and the daemon decides nothing.
 #[test]
 fn commands_are_for_one_computer_and_only_a_person_says_so() {
@@ -1810,6 +1848,89 @@ fn commands_are_for_one_computer_and_only_a_person_says_so() {
     let o = l.connect(&[Permission::Relay]);
     assert!(o.state == State::ActionRequired && o.summary.contains("permitted for"));
     assert!(!ran_relay(&l));
+}
+
+fn on(host: &str) -> Located {
+    Located {
+        host: vec![host.into()],
+        ..Lab::at()
+    }
+}
+
+/// `ros connect --send ... --call ...`, up to the connecting.
+fn name(l: &Lab, at: &Located, domain: Option<u32>, send: Option<&str>, call: Option<&str>) {
+    l.with(|e| {
+        e.configure(at, |p| {
+            p.source.domain = domain.or(p.source.domain);
+            (p.named_send, p.named_call) = (send.is_some(), call.is_some());
+            if let Some(x) = send {
+                p.send = vec![x.into()];
+            }
+            if let Some(x) = call {
+                p.call = vec![x.into()];
+            }
+            Ok(())
+        })
+        .unwrap()
+    });
+}
+
+#[test]
+fn a_repair_never_takes_commands_to_a_replaced_computer() {
+    let l = own();
+    limit(&l, Some(Mode::Relay), &["/goal"]).unwrap();
+    assert!(l.connect(&[Permission::Relay]).state.works());
+    assert!(l.profile().relay().is_some());
+    l.log();
+    let o = l.with(|e| e.recover(&on("SHA256:other"), true).unwrap());
+    assert!(!o.state.works() && !ran_relay(&l), "{}", o.summary);
+    assert_eq!(l.profile().commands_host, ["SHA256:k"]);
+}
+
+#[test]
+fn a_new_computer_is_tested_before_commands_go_there() {
+    for before in [&[][..], &["/goal"]] {
+        let l = own();
+        limit(&l, Some(Mode::Relay), before).unwrap();
+        assert!(l.connect(&[Permission::Relay]).state.works());
+        name(&l, &on("SHA256:other"), None, Some("/goal"), None);
+        // Not before a person connected, also not by the daemon.
+        assert!(l.profile().relay().is_none());
+        l.log();
+        let o = l.with(|e| e.recover(&on("SHA256:other"), true).unwrap());
+        assert!(!o.state.works() && !ran_relay(&l));
+        assert!(l.profile().relay().is_none());
+        // Nothing is taken over from the other computer: containers there ask.
+        l.set(|w| w.containers = "contained=yes\n@@ll:end@@\n");
+        let c = ConnectOptions {
+            allow: vec![Permission::Relay],
+            ..Default::default()
+        };
+        let o = l.with(|e| e.connect(&on("SHA256:other"), &c).unwrap());
+        assert_eq!(o.state, State::ActionRequired);
+        l.set(|w| w.containers = "@@ll:end@@\n");
+        let o = l.with(|e| e.connect(&on("SHA256:other"), &c).unwrap());
+        assert!(o.state.works(), "{}", o.summary);
+        assert_eq!(l.profile().relay().unwrap().host, ["SHA256:other"]);
+    }
+}
+
+#[test]
+fn naming_one_list_for_another_system_does_not_move_the_other() {
+    let l = own();
+    limit(&l, Some(Mode::Relay), &["/cmd_vel"]).unwrap();
+    assert!(l.connect(&[Permission::Relay]).state.works());
+    // For the same system both stay, and the relay goes on.
+    name(&l, &Lab::at(), None, None, Some("/arm"));
+    let p = l.profile();
+    assert!(p.relay().is_some() && p.send == ["/cmd_vel"] && p.call == ["/arm"]);
+    // Another domain, and another computer.
+    name(&l, &Lab::at(), Some(77), None, Some("/arm"));
+    let p = l.profile();
+    assert!(p.relay().is_none() && p.send.is_empty() && p.call == ["/arm"]);
+    name(&l, &on("SHA256:other"), None, Some("/goal"), None);
+    let p = l.profile();
+    assert!(p.relay().is_none() && p.send == ["/goal"] && p.call.is_empty());
 }
 
 fn limit(l: &Lab, m: Option<Mode>, send: &[&str]) -> Result<Profile, EngineError> {

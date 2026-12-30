@@ -239,12 +239,23 @@ pub struct Profile {
     /// can be given to another one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands_host: Vec<String>,
+    /// A person connected since it was named, and exactly that system on that
+    /// computer was found and tested. Until then nothing may be sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands_ok: bool,
     /// The container a connection by DDS was made with ([`HOST`]: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_in: Option<String>,
-    /// The user names what may be sent in this change, even if it is the same.
+    /// Topics to send, and names to call, were given with this change, if only
+    /// the same ones again.
     #[serde(skip)]
-    pub named_now: bool,
+    pub named_send: bool,
+    #[serde(skip)]
+    pub named_call: bool,
+    /// What was permitted for another system and not named again with this
+    /// change: it is permitted no more.
+    #[serde(skip)]
+    pub left_behind: Vec<String>,
     /// What a relay leaves out to save bandwidth.
     #[serde(default)]
     pub shape: Shape,
@@ -309,8 +320,11 @@ impl Profile {
             call: vec![],
             commands_for: None,
             commands_host: vec![],
+            commands_ok: false,
             made_in: None,
-            named_now: false,
+            named_send: false,
+            named_call: false,
+            left_behind: vec![],
             source: Chosen::default(),
             prefer_relay: false,
             mode: None,
@@ -524,6 +538,7 @@ impl Profile {
     pub fn established(&self) -> bool {
         let t = self.target();
         self.commands()
+            && self.commands_ok
             && t.domain.is_some()
             && t.container.is_some()
             && t == self.made_with()
@@ -535,11 +550,10 @@ impl Profile {
     /// was before the user's last change; `host`: the keys pinned for the
     /// computer now.
     pub fn name_commands(&mut self, before: &Profile, host: &[String]) {
-        if !self.commands() {
-            (self.commands_for, self.commands_host) = (None, vec![]);
-            return;
-        }
-        if !self.named_now && (&self.send, &self.call) == (&before.send, &before.call) {
+        self.left_behind.clear();
+        let send = self.named_send || self.send != before.send;
+        let call = self.named_call || self.call != before.call;
+        if self.commands() && !send && !call {
             // Only the choice changed. It answers what was open, and does not
             // take what was permitted for one system to another.
             if let Some(c) = &mut self.commands_for {
@@ -551,9 +565,12 @@ impl Profile {
             return;
         }
         // Nothing chosen: the one they were for until now, else the one that
-        // is connected.
+        // is connected. Of another computer nothing is known.
+        let same = crate::same_host(&before.commands_host, host);
+        let was = before.target();
         let now = match before.commands() {
-            true => before.target(),
+            true if same => was.clone(),
+            true => Chosen::default(),
             false => before.made_with(),
         };
         let other_domain = self.source.domain.is_some_and(|d| now.domain != Some(d));
@@ -563,7 +580,7 @@ impl Profile {
             .as_ref()
             .is_some_and(|c| now.container.as_ref() != Some(c));
         // One of the two alone says nothing about the other.
-        self.commands_for = Some(Chosen {
+        let to = Chosen {
             domain: self
                 .source
                 .domain
@@ -573,7 +590,26 @@ impl Profile {
                 .container
                 .clone()
                 .or(now.container.filter(|_| !other_domain)),
-        });
+        };
+        // To another system or computer goes only what was named for it now.
+        let moved = !same
+            || was.domain.is_some() && was.domain != to.domain
+            || was.container.is_some() && was.container != to.container;
+        if before.commands() && moved {
+            if !send {
+                self.left_behind.append(&mut self.send);
+            }
+            if !call {
+                self.left_behind.append(&mut self.call);
+            }
+        }
+        if !self.commands() {
+            (self.commands_for, self.commands_host) = (None, vec![]);
+            self.commands_ok = false;
+            return;
+        }
+        self.commands_ok = before.commands_ok && before.commands() && same && to == was;
+        self.commands_for = Some(to);
         self.commands_host = host.to_vec();
     }
 
@@ -1376,7 +1412,7 @@ mod tests {
             let mut q = p.clone();
             f(&mut q);
             q.name_commands(p, &host);
-            q.named_now = false;
+            (q.named_send, q.named_call) = (false, false);
             q
         };
         let cmd = || vec!["/cmd".to_string()];
@@ -1385,11 +1421,17 @@ mod tests {
         // For the one that is connected.
         let on = change(&p, &|p| p.send = cmd());
         assert_eq!(on.target(), is(Some(5), Some(HOST)));
+        // Not before a person connected and that system was tested.
+        assert!(on.relay().is_none());
+        let on = Profile {
+            commands_ok: true,
+            ..on
+        };
         assert_eq!(on.relay().unwrap().host, host);
         // Another one is chosen: it is not taken there without being named.
         let q = change(&on, &|p| p.source.domain = Some(7));
         assert!(q.conflict() && q.target().domain == Some(5));
-        let q = change(&q, &|p| p.named_now = true);
+        let q = change(&q, &|p| p.named_send = true);
         assert!(!q.conflict() && q.target() == is(Some(7), None) && q.relay().is_none());
         // Named for another one at once: the relay to 5 must not carry it, and
         // that stays so when the choice is given up or a topic is added.
@@ -1403,9 +1445,9 @@ mod tests {
         assert!(q.relay().is_none() && q.target().domain == Some(7));
         // Until 5 is named with it, or nothing may be sent.
         let r = change(&q, &|p| {
-            (p.source, p.named_now) = (is(Some(5), Some(HOST)), true)
+            (p.source, p.named_send, p.named_call) = (is(Some(5), Some(HOST)), true, true)
         });
-        assert!(r.relay().is_some());
+        assert!(r.relay().is_none() && r.target() == is(Some(5), Some(HOST)));
         let r = change(&q, &|p| (p.send, p.call) = (vec![], vec![]));
         assert!(r.relay().is_some() && r.commands_for.is_none());
         // Another container: its domain is not the old one's. An answer to

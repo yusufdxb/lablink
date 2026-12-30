@@ -1514,7 +1514,7 @@ struct ImportEntry {
   std::string type;
   std::shared_ptr<Recoder> recoder;  // set once this topic turned out to need it
   bool be = false;
-  std::vector<uint8_t> state;  // here: what an action last said about its goals
+  std::vector<uint8_t> state {};  // here: what an action last said about its goals
 };
 
 struct ChunkBuf {
@@ -1839,7 +1839,7 @@ int main(int argc, char** argv) {
           if (deliver(imp, b + sizeof(DataHead), len - sizeof(DataHead))) {
             rx_count++;
             if (!is_probe) done_count++;
-            if (here && ends_with(imp.name, "/_action/status") && len <= SMALL_FRAME) imp.state.assign(b + sizeof(DataHead), b + len);
+            if (here && ends_with(imp.name, "/_action/status")) imp.state.assign(b + sizeof(DataHead), b + len);
           } else if (!is_probe) {
             unpub_count++;
           }
@@ -1863,6 +1863,7 @@ int main(int argc, char** argv) {
   size_t parts_bytes = 0;
   uint64_t next_call = 0, calls_read = 0, calls_done = 0, calls_lost = 0;
   std::unordered_set<uint64_t> unconfirmed;
+  std::map<std::string, double> repeat;  // here: states of actions to say again, and when
 
   // Here: programs ask. An old call is not a call, wherever it waited.
   auto serve = [&](Service& s) {
@@ -1944,13 +1945,9 @@ int main(int argc, char** argv) {
       s.open.erase(who);
       // Topics and answers take different ways here. A program that hears of a
       // goal's state before it was told that the goal is accepted forgets it, and
-      // `ros2 action send_goal` then does not cancel on Ctrl-C. So once more.
-      if (ends_with(s.name, "/_action/send_goal")) {
-        std::string topic = s.name.substr(0, s.name.size() - std::strlen("send_goal")) + "status";
-        for (auto& kv : imports) {
-          if (kv.second.name == topic && kv.second.pub && !kv.second.state.empty()) deliver(kv.second, kv.second.state.data(), kv.second.state.size());
-        }
-      }
+      // `ros2 action send_goal` then does not cancel on Ctrl-C. So once more,
+      // when the answer had time to arrive.
+      if (ends_with(s.name, "/_action/send_goal")) repeat[s.name.substr(0, s.name.size() - std::strlen("send_goal")) + "status"] = mono_clock() + 0.02;
     }
   };
   // The robot: what may be called and is there.
@@ -2473,6 +2470,17 @@ int main(int argc, char** argv) {
     ack_now();
     end_if_asked();
     double now = mono_clock();
+    for (auto r = repeat.begin(); r != repeat.end();) {
+      if (now < r->second) {
+        ++r;
+        continue;
+      }
+      for (auto& kv : imports) {
+        auto& i = kv.second;
+        if (i.name == r->first && i.pub && !i.state.empty()) deliver(i, i.state.data(), i.state.size());
+      }
+      r = repeat.erase(r);
+    }
     while (!leaving.empty() && (now > leaving.front().first || leaving.size() > MAX_TOPICS)) leaving.pop_front();
     if (parent > 0 && getppid() != parent) die("LabLink ended");
     if (now - last_rx.load(std::memory_order_relaxed) > dead_s) {

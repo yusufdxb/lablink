@@ -456,6 +456,7 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                 return Ok(exit::OK);
             }
             let store_allow = remember || lasting.is_some();
+            let mut left = vec![];
             if store_allow
                 || !topics.is_empty()
                 || !send.is_empty()
@@ -469,14 +470,14 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                 || domain.is_some()
             {
                 let bad = |m| Fail::new(exit::USAGE, "bad_request", m);
-                engine
+                left = engine
                     .configure(&at, |p| {
                         if store_allow {
                             for a in &allow {
                                 p.grant(*a, until(lasting));
                             }
                         }
-                        p.named_now = !send.is_empty() || !call.is_empty();
+                        (p.named_send, p.named_call) = (!send.is_empty(), !call.is_empty());
                         if !send.is_empty() {
                             p.send = if send == ["none"] {
                                 vec![]
@@ -530,7 +531,8 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                         }
                         Ok(())
                     })
-                    .map_err(bad)?;
+                    .map_err(bad)?
+                    .left_behind;
             }
             // What was stored above is governed by its own end.
             let allow = if store_allow { vec![] } else { allow };
@@ -545,6 +547,13 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                     },
                 )
                 .map_err(fail)?;
+            if !left.is_empty() {
+                o.summary = format!(
+                    "{}; no longer permitted, because it was named for another ROS system: {}",
+                    o.summary,
+                    left.join(", ")
+                );
+            }
             if let Err(e) = refresh_daemon(client, &st, &at.id) {
                 // Verified a moment ago, but nothing keeps it running.
                 if o.state.works() && o.environment.as_ref().is_some_and(|e| e.relay) {

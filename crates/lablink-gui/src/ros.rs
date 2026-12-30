@@ -163,7 +163,8 @@ pub fn execute(socket: &Path, cmd: Cmd, send: &(dyn Fn(Event) + Sync)) {
                     if let Some(x) = source {
                         p.source = x;
                     }
-                    p.named_now = to_robot.is_some();
+                    // The dialog shows both lists and asks for both.
+                    (p.named_send, p.named_call) = (to_robot.is_some(), to_robot.is_some());
                     if let Some(l) = to_robot {
                         p.send = l;
                     }
