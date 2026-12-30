@@ -30,6 +30,9 @@ pub struct Distro {
     /// Where it is, when not under `/opt/ros` ([`crate::managed`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    /// The setup file of one that was built from source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub managed: bool,
     pub rmws: Vec<String>,
@@ -109,6 +112,66 @@ pub struct Daemon {
     pub domain: Option<u32>,
 }
 
+/// A running container with ROS in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Contained {
+    #[serde(flatten)]
+    pub container: script::Container,
+    pub distros: Vec<String>,
+    /// Programs started as ROS nodes.
+    pub nodes: u32,
+    /// Programs in a ROS environment, whatever they are.
+    pub programs: u32,
+}
+
+/// Output of [`script::CONTAINERS`]: the containers, and whether nodes run in
+/// one that cannot be entered.
+///
+/// The third: something runs in containers that could not be looked into, or the
+/// answer is not complete, so that other ROS systems may be there.
+pub fn parse_containers(out: &str) -> (Vec<Contained>, bool, bool) {
+    let (mut v, mut engine, mut contained) = (vec![], None, false);
+    let mut unseen = !out.lines().any(|l| l == script::END);
+    for l in out.lines() {
+        if let Some(e) = l.strip_prefix("engine=") {
+            engine = Some(e.trim().to_string());
+        } else if l == "contained=yes" {
+            contained = true;
+        } else if l.starts_with("unseen=") {
+            unseen = true;
+        } else if let (Some(c), Some(e)) = (l.strip_prefix("c="), &engine) {
+            let f: Vec<&str> = c.split('|').collect();
+            let [name, network, distros, nodes, env] = f[..] else {
+                unseen = true;
+                continue;
+            };
+            let container = script::Container {
+                engine: e.clone(),
+                name: name.to_string(),
+                host_network: network == "host",
+            };
+            // These two words mean something else where a name is given.
+            if !container.valid() || [crate::store::HOST, "auto"].contains(&name) {
+                unseen = true;
+            } else {
+                v.push(Contained {
+                    container,
+                    distros: distros
+                        .split(',')
+                        .filter(|d| env::valid_distro(d))
+                        .map(str::to_string)
+                        .collect(),
+                    nodes: nodes.trim().parse().unwrap_or(0),
+                    programs: env.trim().parse().unwrap_or(0),
+                });
+            }
+        }
+    }
+    // Entered or not, one that can be is the better answer.
+    let shut = contained && v.is_empty();
+    (v, shut, unseen)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Inspection {
     pub device: String,
@@ -145,11 +208,80 @@ pub struct Inspection {
     pub dds: Vec<DdsConfig>,
     /// How the kernel would reach the peer: interface and source address.
     pub peer_route: Option<(String, Ipv4Addr)>,
+    /// Domains with a DDS program on this machine, whoever runs it, and how
+    /// many sockets listen for discovery there. From its UDP ports.
+    pub domains: BTreeMap<u32, u32>,
+    /// The container all this describes, when it is not the machine itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<script::Container>,
+    /// ROS runs in a container that this account has no access to.
+    pub contained: bool,
+    /// ROS runs on the computer itself, too, apart from this container.
+    pub beside: bool,
+    /// Something runs in containers there that LabLink cannot look into.
+    pub unseen: bool,
+    /// Containers with ROS, when the account may use the engine.
+    pub containers: Vec<Contained>,
     pub notes: Vec<String>,
     pub duration_ms: u64,
 }
 
 impl Inspection {
+    /// The installation its programs use: of two with one name, the one they
+    /// have in their environment.
+    pub fn installation(&self) -> Option<&Distro> {
+        let name = self.distro.as_deref()?;
+        let used = self.effective.prefixes();
+        let of = |d: &&Distro| {
+            let at = d.prefix.clone().or_else(|| {
+                d.setup
+                    .as_ref()?
+                    .strip_suffix("/setup.bash")
+                    .map(Into::into)
+            });
+            at.is_some_and(|a| {
+                used.iter()
+                    .any(|u| *u == a || u.starts_with(&format!("{a}/")))
+            })
+        };
+        let named = || self.distros.iter().filter(|d| d.name == name);
+        named().find(of).or_else(|| named().next())
+    }
+
+    /// Programs in this network use ROS, by their ports.
+    pub fn own_domains(&self) -> bool {
+        !beside_helpers(&self.domains, &self.daemons).is_empty()
+    }
+
+    /// The domains of the nodes whose settings can be read.
+    pub fn read_domains(&self) -> Vec<u32> {
+        self.processes
+            .iter()
+            .filter(|p| p.is_node() && !self.daemons.iter().any(|d| d.pid == p.pid))
+            .filter_map(|p| p.env.domain().ok())
+            .map(|d| d.unwrap_or(0))
+            .collect()
+    }
+
+    /// A domain in use that no readable node and no left-over helper explains:
+    /// that of a program whose settings cannot be read.
+    pub fn others_seen(&self) -> bool {
+        let read = self.read_domains();
+        beside_helpers(&self.domains, &self.daemons)
+            .keys()
+            .any(|d| !read.contains(d))
+    }
+
+    /// Every domain ROS uses there, as far as it can be seen.
+    pub fn domains_in_use(&self) -> Vec<u32> {
+        let mut v = self.read_domains();
+        // `ros2` leaves a helper in whatever domain it was last used in.
+        v.extend(beside_helpers(&self.domains, &self.daemons).keys());
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
     pub fn effective_domain(&self) -> u32 {
         self.effective.domain().ok().flatten().unwrap_or(0)
     }
@@ -204,6 +336,19 @@ pub enum As {
     Env(RosEnv),
 }
 
+/// The same for a source of data, whose domain the user may have chosen.
+pub fn inspect_source(
+    remote: &dyn Remote,
+    device: &str,
+    peer: Option<Ipv4Addr>,
+    timeout: Duration,
+    domain: Option<u32>,
+) -> Result<Inspection, RemoteError> {
+    let mut ins = facts(remote, device, peer, timeout, As::Found, domain)?;
+    read_dds_files(remote, &mut ins, timeout)?;
+    Ok(ins)
+}
+
 pub fn inspect_as(
     remote: &dyn Remote,
     device: &str,
@@ -211,7 +356,7 @@ pub fn inspect_as(
     timeout: Duration,
     whose: As,
 ) -> Result<Inspection, RemoteError> {
-    let mut ins = facts(remote, device, peer, timeout, whose)?;
+    let mut ins = facts(remote, device, peer, timeout, whose, None)?;
     read_dds_files(remote, &mut ins, timeout)?;
     Ok(ins)
 }
@@ -223,6 +368,7 @@ fn facts(
     peer: Option<Ipv4Addr>,
     timeout: Duration,
     whose: As,
+    wanted: Option<u32>,
 ) -> Result<Inspection, RemoteError> {
     let started = std::time::Instant::now();
     let out = match remote.inspect(peer) {
@@ -264,11 +410,19 @@ fn facts(
             .filter(|e| e.distro().is_some() && e.get("AMENT_PREFIX_PATH").is_some()),
         As::Found => None,
     };
+    let nodes: Vec<RosProcess> = match wanted {
+        Some(d) => {
+            let of = |p: &RosProcess| p.env.domain().is_ok_and(|x| x.unwrap_or(0) == d);
+            nodes.into_iter().filter(of).collect()
+        }
+        None => nodes,
+    };
     let found = match whose {
         Some(e) => Some((e, EnvSource::Session, true)),
         None => env::consensus(&nodes).map(|(e, agree)| (e, EnvSource::RunningNodes, agree)),
     };
-    let (effective, effective_source, processes_agree) = match found {
+    let domains = parse_ports(&get("ports"));
+    let (mut effective, mut effective_source, processes_agree) = match found {
         Some(x) => x,
         None if !shell.lines.is_empty() || !shell.sourced.is_empty() => {
             (shell.env(), EnvSource::ShellFiles, true)
@@ -278,6 +432,27 @@ fn facts(
         }
         None => (RosEnv::default(), EnvSource::Defaults, true),
     };
+    let own_domain = effective.domain().ok().flatten().unwrap_or(0);
+    if let Some(d) = wanted.filter(|_| effective_source != EnvSource::RunningNodes) {
+        effective.vars.insert("ROS_DOMAIN_ID".into(), d.to_string());
+        effective_source = EnvSource::Chosen;
+    } else if !own
+        && !matches!(effective_source, EnvSource::RunningNodes)
+        && wanted.is_none()
+        && !beside_helpers(&domains, &daemons).is_empty()
+        && !beside_helpers(&domains, &daemons).contains_key(&own_domain)
+    {
+        // Programs that this account cannot look into, a system service or a
+        // container, run in a domain its files do not name. Their ports do.
+        let others = beside_helpers(&domains, &daemons);
+        let busiest = others
+            .iter()
+            .max_by_key(|(d, n)| (**n, std::cmp::Reverse(**d)));
+        if let Some((d, _)) = busiest {
+            effective.vars.insert("ROS_DOMAIN_ID".into(), d.to_string());
+            effective_source = EnvSource::Ports;
+        }
+    }
     if effective_source == EnvSource::ShellFiles && shell.approximate() {
         notes.push("Some shell settings are conditional or computed; LabLink reads startup files without running them, so their values are approximate.".into());
     }
@@ -338,6 +513,12 @@ fn facts(
         daemons,
         dds: Vec::new(),
         peer_route: parse_route_src(&get("peer_route")),
+        domains,
+        container: None,
+        contained: false,
+        beside: false,
+        unseen: false,
+        containers: vec![],
         notes,
         duration_ms: 0,
     };
@@ -408,6 +589,47 @@ fn read_dds_files(
     Ok(())
 }
 
+/// Domains in which somebody listens who is not `ros2`'s own helper, which
+/// stays behind after a command. Every program has one socket on its domain's
+/// port, so more sockets than helpers are other programs.
+fn beside_helpers(domains: &BTreeMap<u32, u32>, daemons: &[Daemon]) -> BTreeMap<u32, u32> {
+    domains
+        .iter()
+        .filter_map(|(d, n)| {
+            let helpers = daemons.iter().filter(|x| x.domain.unwrap_or(0) == *d);
+            let rest = n.saturating_sub(helpers.count() as u32);
+            (rest > 0).then_some((*d, rest))
+        })
+        .collect()
+}
+
+/// `<port> <sockets>` lines to domains. A participant listens on its domain's
+/// port 7400 + 250 * domain. From 32768 on the system gives such ports to any
+/// program that asks for one, so there one alone means nothing: several
+/// sockets have it (participants share it), or the ports beside it are used.
+pub fn parse_ports(lines: &[String]) -> BTreeMap<u32, u32> {
+    let ports: BTreeMap<u32, u32> = lines
+        .iter()
+        .filter_map(|l| {
+            let (p, n) = l.trim().split_once(' ')?;
+            Some((p.parse().ok()?, n.parse().ok()?))
+        })
+        .collect();
+    let used = |p: u32| ports.contains_key(&p);
+    ports
+        .iter()
+        .filter(|(p, _)| **p >= 7400 && (**p - 7400) % 250 == 0)
+        .filter(|(p, n)| {
+            let first = **p + 10;
+            **p < 32_768
+                || **n > 1
+                || (0..60).any(|i| used(first + 2 * i) && used(first + 2 * i + 1))
+        })
+        .map(|(p, n)| ((p - 7400) / 250, *n))
+        .filter(|(d, _)| *d <= 232)
+        .collect()
+}
+
 fn kv(lines: &[String]) -> BTreeMap<String, String> {
     lines
         .iter()
@@ -442,6 +664,7 @@ pub fn parse_distros(lines: &[String]) -> Vec<Distro> {
                     name: name.to_string(),
                     ros2_cli: ros2.trim() == "yes",
                     prefix: None,
+                    setup: None,
                     managed: false,
                     rmws: vec![],
                     packages: BTreeMap::new(),
@@ -450,6 +673,10 @@ pub fn parse_distros(lines: &[String]) -> Vec<Distro> {
         } else if let Some(p) = l.trim().strip_prefix("prefix=") {
             if let Some(d) = out.last_mut().filter(|_| crate::managed::valid_prefix(p)) {
                 d.prefix = Some(p.to_string());
+            }
+        } else if let Some(p) = l.trim().strip_prefix("setup=") {
+            if let Some(d) = out.last_mut().filter(|_| env::valid_path(p)) {
+                d.setup = Some(p.to_string());
             }
         } else if l.trim() == "managed=yes" {
             if let Some(d) = out.last_mut() {
@@ -649,6 +876,72 @@ mod tests {
         ));
         assert_eq!(dm[0].domain, Some(7));
         assert_eq!(dm[0].rmw.as_deref(), Some("rmw_cyclonedds_cpp"));
+    }
+
+    #[test]
+    fn domains_from_ports() {
+        let d = |t: &str| parse_ports(&s(t)).into_keys().collect::<Vec<_>>();
+        assert_eq!(d("7400 2\n7410 1\n7411 1"), [0]);
+        assert_eq!(d("8900 1\n5353 4"), [6]);
+        // A port the system may have given to anybody.
+        assert!(d("33400 1").is_empty());
+        assert_eq!(d("33400 1\n33412 1\n33413 1"), [104]);
+        assert_eq!(d("33400 3"), [104]);
+        assert!(d("nonsense\n7401 1\n65650 9").is_empty());
+        // `ros2`'s helper is nobody, a program beside it is somebody.
+        let helper = parse_daemons(&s(
+            "pid=5 --rmw-implementation rmw_fastrtps_cpp --ros-domain-id 5 ",
+        ));
+        let left = |n: u32| {
+            beside_helpers(&BTreeMap::from([(5, n), (7, 1)]), &helper)
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!((left(1), left(2)), (vec![7], vec![5, 7]));
+    }
+
+    #[test]
+    fn containers_with_ros() {
+        let (v, shut, unseen) = parse_containers("engine=docker\nc=nav|host|humble,|3|4\nc=cam|bridge|jazzy,|0|2\ncontained=yes\n@@ll:end@@\n");
+        assert_eq!(v.len(), 2);
+        assert!(v[0].container.host_network && !v[1].container.host_network);
+        assert_eq!((v[0].nodes, v[1].programs), (3, 2));
+        assert!(!shut && !unseen);
+        let of = |t: &str| {
+            let (v, shut, unseen) = parse_containers(t);
+            (v.len(), shut, unseen)
+        };
+        assert_eq!(of("contained=yes\n@@ll:end@@\n"), (0, true, false));
+        assert_eq!(of("engine=docker\n@@ll:end@@\n"), (0, false, false));
+        // Whatever could not be seen in full is said.
+        for t in ["engine=docker\n", "unseen=1\n@@ll:end@@\n"] {
+            assert_eq!(of(t), (0, false, true));
+        }
+        for name in ["db;rm", "none", "auto"] {
+            let t = format!("engine=docker\nc={name}|host|humble,|1|1\n@@ll:end@@\n");
+            assert_eq!(of(&t), (0, false, true), "{name}");
+        }
+        let c = script::Container {
+            engine: "docker".into(),
+            name: "nav".into(),
+            host_network: true,
+        };
+        assert_eq!(c.wrap("a; b"), "exec docker exec -i nav sh -c 'a; b'");
+        for bad in ["-v", "a b", "a;id", ""] {
+            assert!(!script::Container::valid_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_source_build_has_a_setup_file() {
+        let d = parse_distros(&s("distro=humble ros2=yes\n  setup=/home/u/ros2_humble/install/setup.bash\ndistro=jazzy ros2=yes\n  prefix=/home/u/miniforge3/envs/ros"));
+        assert_eq!(
+            d[0].setup.as_deref(),
+            Some("/home/u/ros2_humble/install/setup.bash")
+        );
+        assert_eq!(d[1].prefix.as_deref(), Some("/home/u/miniforge3/envs/ros"));
+        let bad = parse_distros(&s("distro=humble ros2=yes\n  setup=/a/$(id)/setup.bash"));
+        assert_eq!(bad[0].setup, None);
     }
 
     /// [localhost] A process that looks like a node counts, LabLink's own

@@ -44,6 +44,8 @@ pub struct Status {
     /// Topics offered by the robot, and how many are listened to now.
     pub topics: u32,
     pub active: u32,
+    /// Services that can be called here, those of actions included.
+    pub services: u32,
     pub messages_in: u64,
     pub messages_out: u64,
     pub bytes_in: u64,
@@ -74,6 +76,8 @@ pub struct Status {
     pub missing_types: Vec<String>,
     /// Types the robot's end cannot load; their topics are not offered.
     pub missing_on_robot: Vec<String>,
+    /// Types defined differently at the two ends; their topics are not carried.
+    pub different_types: Vec<String>,
     /// What the link from the robot carries now.
     pub rate_bps: u64,
     /// Messages were dropped in the last two seconds: `rate_bps` is all the
@@ -296,11 +300,17 @@ pub struct Plan {
     pub robot: QueryEnv,
     /// Topics carried from here to the robot, as named by the user.
     pub send: Vec<String>,
+    /// Services, actions and nodes (their parameters) programs here may call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call: Vec<String>,
     #[serde(default)]
     pub shape: Shape,
     /// The robot's processor, as `uname -m` says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub robot_arch: Option<String>,
+    /// With commands: the keys of the computer they were permitted for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host: Vec<String>,
 }
 
 /// What the user asked to save on the link. It concerns only what the robot
@@ -381,8 +391,13 @@ impl Plan {
     }
 
     fn config(&self, side: &str, hex: &str) -> Result<String, String> {
-        if let Some(t) = self.send.iter().find(|t| !crate::script::valid_topic(t)) {
-            return Err(format!("invalid topic name '{t}'"));
+        if let Some(t) = self
+            .send
+            .iter()
+            .chain(&self.call)
+            .find(|t| !crate::script::valid_topic(t))
+        {
+            return Err(format!("invalid name '{t}'"));
         }
         self.shape.validate(&self.send)?;
         let rates: BTreeMap<&String, f64> = self
@@ -392,7 +407,7 @@ impl Plan {
             .map(|(t, r)| (t, f64::from(*r) / 1000.0))
             .collect();
         // `node`: what an inspection knows LabLink's own programs by.
-        let cfg = json!({"side": side, "hex": hex, "send": self.send, "dead_s": DEAD_S,
+        let cfg = json!({"side": side, "hex": hex, "send": self.send, "call": self.call, "dead_s": DEAD_S,
                          "rates": rates, "jpeg": self.shape.jpeg, "node": "_lablink_relay_",
                          // Linux ends it with its parent; elsewhere it looks.
                          "parent": if side == "here" && !cfg!(target_os = "linux") { std::process::id() } else { 0 }});
@@ -426,7 +441,11 @@ impl Plan {
             Err(why) => crate::helper::fallback(why),
         };
         // As the robot's own programs: `--jpeg` may need a package of its user.
-        Self::script(&self.robot, &self.robot.prelude(), "", &native, &cfg)
+        let s = Self::script(&self.robot, &self.robot.prelude(), "", &native, &cfg)?;
+        Ok(match &self.robot.container {
+            Some(c) => c.wrap(&s),
+            None => s,
+        })
     }
 
     /// This computer's end, as a program with arguments. It first writes the
@@ -513,6 +532,12 @@ struct Running {
 
 impl Relay for SshRelay<'_> {
     fn start(&self, device: &str, plan: &Plan, dir: &Path) -> Result<Box<dyn Session>, String> {
+        if !(plan.send.is_empty() && plan.call.is_empty()) {
+            let now = crate::host_keys(self.client, device);
+            if !crate::same_host(&plan.host, &now) {
+                return Err(crate::OTHER_HOST.into());
+            }
+        }
         let programs = plan.helpers();
         let (ssh_bin, ssh_args) = lablink_doctor::pinned_stream_command(
             self.client,
@@ -709,6 +734,8 @@ mod tests {
             spec,
             robot: QueryEnv::new("humble"),
             send: vec!["/from_ws".into()],
+            call: vec![],
+            host: vec![],
             shape: Shape::default(),
             robot_arch: Some("aarch64".into()),
         }

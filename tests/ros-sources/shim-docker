@@ -1,0 +1,9 @@
+#!/bin/bash
+# Docker as the simulated host sees it: only that host's own containers.
+real=/shim-real/docker; SHIM_SELF=$(cat /etc/shim-self)
+case "$1" in
+  ps) shift; exec $real ps --filter "label=llsrc=$SHIM_SELF" "$@" ;;
+  # Its network is this simulated host's, which the engine knows as a container.
+  inspect) $real "$@" | sed "s/^container:.*/host/" ;;
+  *) exec $real "$@" ;;
+esac

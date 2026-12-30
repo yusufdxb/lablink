@@ -186,6 +186,11 @@ pub struct Previous {
     /// Changes outside LabLink's files that were in effect then.
     #[serde(default)]
     pub changes: Vec<Action>,
+    /// The ROS system it was with.
+    #[serde(default)]
+    pub source: Chosen,
+    #[serde(default)]
+    pub made_in: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,9 +228,39 @@ pub struct Profile {
     /// Topics a relay carries to the robot. Empty unless the user names some.
     #[serde(default)]
     pub send: Vec<String>,
+    /// Services, actions and nodes (their parameters) a relay lets programs
+    /// here call. Empty unless the user names some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call: Vec<String>,
+    /// The ROS system `send` and `call` were named for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands_for: Option<Chosen>,
+    /// And on which computer: its pinned host keys (fingerprints) then. A name
+    /// can be given to another one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands_host: Vec<String>,
+    /// A person connected since it was named, and exactly that system on that
+    /// computer was found and tested. Until then nothing may be sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands_ok: bool,
+    /// The container a connection by DDS was made with ([`HOST`]: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_in: Option<String>,
+    /// Topics to send, and names to call, were given with this change, if only
+    /// the same ones again.
+    #[serde(skip)]
+    pub named_send: bool,
+    #[serde(skip)]
+    pub named_call: bool,
+    /// The domain or the container was chosen with this change.
+    #[serde(skip)]
+    pub named_source: bool,
     /// What a relay leaves out to save bandwidth.
     #[serde(default)]
     pub shape: Shape,
+    /// Which of the ROS systems on that machine is meant, when the user said.
+    #[serde(default, skip_serializing_if = "Chosen::is_empty")]
+    pub source: Chosen,
     /// Use a relay although ROS could connect directly.
     #[serde(default)]
     pub prefer_relay: bool,
@@ -281,6 +316,15 @@ impl Profile {
             watch: vec![],
             send: vec![],
             shape: Shape::default(),
+            call: vec![],
+            commands_for: None,
+            commands_host: vec![],
+            commands_ok: false,
+            made_in: None,
+            named_send: false,
+            named_call: false,
+            named_source: false,
+            source: Chosen::default(),
             prefer_relay: false,
             mode: None,
             native: None,
@@ -398,7 +442,13 @@ impl Profile {
             return;
         }
         let made = self.made();
+        let source = match self.source.is_empty() {
+            true => Chosen::default(),
+            false => self.made_with(),
+        };
         self.previous = Some(Box::new(Previous {
+            source,
+            made_in: self.made_in.clone(),
             mode: made.mode,
             prefer_relay: made.prefer_relay,
             verified: self.verified.clone(),
@@ -413,8 +463,173 @@ impl Profile {
     }
 
     /// The relay this connection runs on, if it is one and may be one.
+    /// The domain on the source this connection was made with. One machine can
+    /// run several ROS systems, and which has the most nodes changes: a
+    /// connection must not move to another robot because of that.
+    pub fn source_domain(&self) -> Option<u32> {
+        match (&self.verified, &self.native) {
+            (Some(v), _) if v.spec.relay => v.robot.as_ref().map(|r| r.domain.unwrap_or(0)),
+            (Some(v), _) => Some(v.spec.domain),
+            (None, Some(n)) => Some(n.env.domain.unwrap_or(0)),
+            _ => None,
+        }
+    }
+
+    /// The container on the source it was made with; `Some(None)`: none, the
+    /// computer itself. `None`: not known.
+    pub fn source_container(&self) -> Option<Option<&str>> {
+        match &self.verified {
+            Some(v) if v.spec.relay => {
+                let r = v.robot.as_ref()?;
+                Some(r.container.as_ref().map(|c| c.name.as_str()))
+            }
+            None if self.native.is_none() => None,
+            _ => {
+                let c = self.made_in.as_deref()?;
+                Some(Some(c).filter(|c| *c != HOST))
+            }
+        }
+    }
+
+    /// Something may be sent to the source or called there.
+    pub fn commands(&self) -> bool {
+        !self.send.is_empty() || !self.call.is_empty()
+    }
+
+    /// The ROS system this was made with, as far as it is known.
+    pub fn made_with(&self) -> Chosen {
+        Chosen {
+            domain: self.source_domain(),
+            container: self
+                .source_container()
+                .map(|c| c.unwrap_or(HOST).to_string()),
+        }
+    }
+
+    /// The ROS system to connect to. What is left open, nobody has said. What
+    /// may be sent goes to the one it was named for and to no other.
+    pub fn target(&self) -> Chosen {
+        match self.commands() {
+            true => self.commands_for.clone().unwrap_or_default(),
+            false => self.source.clone(),
+        }
+    }
+
+    /// Another ROS system is chosen now than the one that what may be sent was
+    /// named for: it has to be named again.
+    pub fn conflict(&self) -> bool {
+        let c = self.target();
+        let other = |a: bool, b: bool, ne: bool| a && b && ne;
+        self.commands()
+            && (other(
+                self.source.domain.is_some(),
+                c.domain.is_some(),
+                self.source.domain != c.domain,
+            ) || other(
+                self.source.container.is_some(),
+                c.container.is_some(),
+                self.source.container != c.container,
+            ))
+    }
+
+    /// The destination of what may be sent is established: a relay to exactly
+    /// that domain and container was verified, on a computer whose key is known.
+    pub fn established(&self) -> bool {
+        let t = self.target();
+        self.commands()
+            && self.commands_ok
+            && t.domain.is_some()
+            && t.container.is_some()
+            && t == self.made_with()
+            && !self.commands_host.is_empty()
+            && self.verified.as_ref().is_some_and(|v| v.spec.relay)
+    }
+
+    /// Notes for which system the commands are. `before`: the profile as it
+    /// was before the user's last change; `host`: the keys pinned for the
+    /// computer now.
+    ///
+    /// An error: to another system or computer goes only what is named for it,
+    /// and what is not named is not given up in silence, because with the last
+    /// name the limit on commands would go as well.
+    pub fn name_commands(&mut self, before: &Profile, host: &[String]) -> Result<(), String> {
+        let send = self.named_send || self.send != before.send;
+        let call = self.named_call || self.call != before.call;
+        if self.commands() && !send && !call {
+            // Only the choice changed. It answers what was open, and does not
+            // take what was permitted for one system to another.
+            if let Some(c) = &mut self.commands_for {
+                c.domain = c.domain.or(self.source.domain);
+                if c.container.is_none() {
+                    c.container = self.source.container.clone();
+                }
+            }
+            return Ok(());
+        }
+        // Nothing chosen: the one they were for until now, else the one that
+        // is connected. Of another computer nothing is known.
+        let same = crate::same_host(&before.commands_host, host);
+        if before.commands() && !same && !self.named_source {
+            self.source = Chosen::default();
+        }
+        let was = before.target();
+        let now = match before.commands() {
+            true if same => was.clone(),
+            true => Chosen::default(),
+            false => before.made_with(),
+        };
+        let other_domain = self.source.domain.is_some_and(|d| now.domain != Some(d));
+        let other_container = self
+            .source
+            .container
+            .as_ref()
+            .is_some_and(|c| now.container.as_ref() != Some(c));
+        // One of the two alone says nothing about the other.
+        let to = Chosen {
+            domain: self
+                .source
+                .domain
+                .or(now.domain.filter(|_| !other_container)),
+            container: self
+                .source
+                .container
+                .clone()
+                .or(now.container.filter(|_| !other_domain)),
+        };
+        let moved = !same
+            || was.domain.is_some() && was.domain != to.domain
+            || was.container.is_some() && was.container != to.container;
+        let rest: Vec<&str> = [(send, &self.send), (call, &self.call)]
+            .iter()
+            .filter(|(named, _)| !named)
+            .flat_map(|(_, l)| l.iter().map(String::as_str))
+            .collect();
+        if before.commands() && moved && !rest.is_empty() {
+            return Err(format!(
+                "nothing was changed: {} was permitted for {}{}. Name both `--send` and `--call` for another one, with `none` for what you give up",
+                rest.join(", "),
+                was.describe(),
+                if same { "" } else { " on a computer with another host key" }
+            ));
+        }
+        if !self.commands() {
+            (self.commands_for, self.commands_host) = (None, vec![]);
+            self.commands_ok = false;
+            return Ok(());
+        }
+        self.commands_ok = before.commands_ok && before.commands() && same && to == was;
+        self.commands_for = Some(to);
+        self.commands_host = host.to_vec();
+        Ok(())
+    }
+
     /// Whoever runs a relay asks here.
     pub fn relay(&self) -> Option<Plan> {
+        // Not to another system than the one they were named for, not for a
+        // moment, and not while it is uncertain which one that is.
+        if self.commands() && !self.established() {
+            return None;
+        }
         let v = self
             .verified
             .as_ref()
@@ -423,8 +638,13 @@ impl Profile {
             spec: v.spec.clone(),
             robot: v.robot.clone()?,
             send: self.send.clone(),
+            call: self.call.clone(),
             shape: self.shape.clone(),
             robot_arch: v.robot_arch.clone(),
+            host: match self.commands() {
+                true => self.commands_host.clone(),
+                false => vec![],
+            },
         })
     }
 
@@ -451,6 +671,39 @@ impl Profile {
     pub fn is_fresh(&self, now: u64) -> bool {
         self.checked_ms
             .is_some_and(|t| now.saturating_sub(t) <= FRESH_MS)
+    }
+}
+
+/// [`Chosen::container`]: the computer itself, not a container.
+pub const HOST: &str = "none";
+
+/// One machine can run several ROS systems: in containers, or in domains of
+/// their own. Empty: LabLink takes the one that most of its nodes belong to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chosen {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<u32>,
+}
+
+impl Chosen {
+    /// For a person.
+    pub fn describe(&self) -> String {
+        let d = self.domain.map(|d| format!("ROS domain {d}"));
+        let c = match self.container.as_deref() {
+            Some(HOST) => Some("on the computer itself".to_string()),
+            c => c.map(|c| format!("in the container {c}")),
+        };
+        match (d, c) {
+            (Some(d), Some(c)) => format!("{d} {c}"),
+            (d, c) => d.or(c).unwrap_or("a ROS system that was not named".into()),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.container.is_none() && self.domain.is_none()
     }
 }
 
@@ -578,7 +831,7 @@ impl Store {
         };
         let mut v: Profile = serde_json::from_str(&text)
             .map_err(|e| format!("{} is not a ROS connection profile: {e}", p.display()))?;
-        if v.schema_version != 1 {
+        if !(1..=2).contains(&v.schema_version) {
             return Err(format!(
                 "{} was written by a newer LabLink (schema {})",
                 p.display(),
@@ -644,7 +897,20 @@ impl Store {
     pub fn save(&self, p: &Profile) -> Result<(), String> {
         let d = self.dir(&p.device)?;
         make_private(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-        let text = serde_json::to_vec_pretty(p).map_err(|e| e.to_string())?;
+        // What an older LabLink would misread it must not read: it would run a
+        // container's relay on the computer itself, or take a connection that
+        // may only call one service for one without a limit.
+        let mut p = p.clone();
+        let inside = |v: &Option<Verified>| {
+            let r = v.as_ref().and_then(|v| v.robot.as_ref());
+            r.is_some_and(|r| r.container.is_some())
+        };
+        let inside = p.source.container.is_some()
+            || inside(&p.verified)
+            || p.previous.as_ref().is_some_and(|x| inside(&x.verified));
+        // Nor does it know for whom commands are.
+        p.schema_version = if inside || p.commands() { 2 } else { 1 };
+        let text = serde_json::to_vec_pretty(&p).map_err(|e| e.to_string())?;
         write_private(&d.join("profile.json"), &text)
             .map_err(|e| format!("cannot write the profile of {}: {e}", p.device))
     }
@@ -1116,13 +1382,135 @@ mod tests {
         }));
     }
 
+    /// What may be sent belongs to one ROS system on that computer, whatever
+    /// is chosen, fails or is taken back afterwards.
+    #[test]
+    fn commands_go_only_where_they_were_named_for() {
+        use crate::script::{Container, QueryEnv};
+        let relay = |domain, container: Option<&str>| Verified {
+            spec: EnvSpec {
+                relay: true,
+                rmw: "rmw_fastrtps_cpp".into(),
+                domain: 74,
+                ..crate::spec::tests::spec()
+            },
+            at_ms: 1,
+            limits: vec![],
+            robot: Some(QueryEnv {
+                domain,
+                container: container.map(|n| Container {
+                    engine: "docker".into(),
+                    name: n.into(),
+                    host_network: true,
+                }),
+                ..QueryEnv::new("humble")
+            }),
+            robot_arch: None,
+        };
+        let is = |domain, container: Option<&str>| Chosen {
+            domain,
+            container: container.map(Into::into),
+        };
+        // A connection that only receives, made with `v`; then one change.
+        let host = vec!["SHA256:a".to_string()];
+        let made = |v: &Verified| {
+            let mut p = Profile::new("lab/robot");
+            p.verified = Some(v.clone());
+            p
+        };
+        let change = |p: &Profile, f: &dyn Fn(&mut Profile)| {
+            let mut q = p.clone();
+            f(&mut q);
+            q.name_commands(p, &host).unwrap();
+            (q.named_send, q.named_call) = (false, false);
+            q
+        };
+        let cmd = || vec!["/cmd".to_string()];
+        let p = made(&relay(Some(5), None));
+        assert!(p.relay().is_some());
+        // For the one that is connected.
+        let on = change(&p, &|p| p.send = cmd());
+        assert_eq!(on.target(), is(Some(5), Some(HOST)));
+        // Not before a person connected and that system was tested.
+        assert!(on.relay().is_none());
+        let on = Profile {
+            commands_ok: true,
+            ..on
+        };
+        assert_eq!(on.relay().unwrap().host, host);
+        // Another one is chosen: it is not taken there without being named.
+        let q = change(&on, &|p| p.source.domain = Some(7));
+        assert!(q.conflict() && q.target().domain == Some(5));
+        let q = change(&q, &|p| p.named_send = true);
+        assert!(!q.conflict() && q.target() == is(Some(7), None) && q.relay().is_none());
+        // Named for another one at once: the relay to 5 must not carry it, and
+        // that stays so when the choice is given up or a topic is added.
+        let q = change(&p, &|p| {
+            (p.source.domain, p.call) = (Some(7), vec!["/arm".into()])
+        });
+        assert_eq!(q.target(), is(Some(7), None));
+        let q = change(&q, &|p| p.source = Chosen::default());
+        assert!(q.relay().is_none() && q.target().domain == Some(7));
+        let q = change(&q, &|p| p.send = cmd());
+        assert!(q.relay().is_none() && q.target().domain == Some(7));
+        // Until 5 is named with it, or nothing may be sent.
+        let r = change(&q, &|p| {
+            (p.source, p.named_send, p.named_call) = (is(Some(5), Some(HOST)), true, true)
+        });
+        assert!(r.relay().is_none() && r.target() == is(Some(5), Some(HOST)));
+        let r = change(&q, &|p| (p.send, p.call) = (vec![], vec![]));
+        assert!(r.relay().is_some() && r.commands_for.is_none());
+        // Another container: its domain is not the old one's. An answer to
+        // what is open needs no second naming.
+        let q = change(&p, &|p| {
+            (p.source.container, p.send) = (Some("nav".into()), cmd())
+        });
+        assert_eq!(q.target(), is(None, Some("nav")));
+        assert!(q.relay().is_none());
+        let q = change(&q, &|p| p.source.domain = Some(3));
+        assert!(!q.conflict() && q.target() == is(Some(3), Some("nav")));
+        // DDS: the container is known there, too, also after it was put aside.
+        let mut dds = made(&relay(Some(5), None));
+        dds.verified.as_mut().unwrap().spec.relay = false;
+        dds.verified.as_mut().unwrap().spec.domain = 5;
+        dds.made_in = Some(HOST.into());
+        let mut q = change(&dds, &|p| p.send = cmd());
+        q.verified = None;
+        assert_eq!(q.target(), is(Some(5), Some(HOST)));
+        // 0.4.6 did not note for whom they were, and may have gone astray: no
+        // relay until a person connects again. Nor without the computer's key.
+        let mut old = made(&relay(None, None));
+        old.send = cmd();
+        assert!(old.relay().is_none() && old.target().is_empty());
+        let mut q = on.clone();
+        q.commands_host.clear();
+        assert!(q.relay().is_none());
+        // Nothing of this may be read by a version that ignores it.
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path());
+        s.save(&on).unwrap();
+        let on2 = s.load("lab/robot").unwrap().unwrap();
+        assert!(on2.schema_version == 2 && on2.established());
+    }
+
     #[test]
     fn a_newer_or_damaged_profile_is_refused_not_overwritten() {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(t.path());
         let mut p = Profile::new("orin");
-        p.schema_version = 2;
+        let file = s.dir("orin").unwrap().join("profile.json");
+        // An older LabLink may read what it understands, and nothing else.
         s.save(&p).unwrap();
+        assert_eq!(s.load("orin").unwrap().unwrap().schema_version, 1);
+        p.call = vec!["/arm".into()];
+        s.save(&p).unwrap();
+        assert_eq!(s.load("orin").unwrap().unwrap().schema_version, 2);
+        let t2 = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            t2.replace("\"schema_version\": 2", "\"schema_version\": 3"),
+        )
+        .unwrap();
         assert!(s.load("orin").unwrap_err().contains("newer"));
         std::fs::write(s.dir("orin").unwrap().join("profile.json"), "{").unwrap();
         assert!(s.load("orin").is_err() && s.list()[0].is_err());

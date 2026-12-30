@@ -1070,6 +1070,7 @@ impl App {
                 .map(|f| f.message.clone()),
             service: self.poll_error.is_none() && self.polled,
             site: self.active_site(),
+            offers: scan::offers(&self.sites),
         };
         let actions = w.ui(ui, &live, self.trust.as_mut());
         self.wizard = Some(w);
@@ -1077,6 +1078,7 @@ impl App {
             match a {
                 wizard::Action::Apply(opts) => self.worker.send(Cmd::Setup(Box::new(opts))),
                 wizard::Action::Discover => self.start_discover(),
+                wizard::Action::Scan(offer) => self.start_scan(offer),
                 wizard::Action::Adopt(cmd) => self.worker.send(*cmd),
                 wizard::Action::ByAddress => self.connect_by_address(),
                 wizard::Action::Verify(id) => self.start_trust(&id),
@@ -1085,6 +1087,10 @@ impl App {
                     if let Some(d) = self.devices.iter().find(|d| d.id == id) {
                         self.onboarding = Some(Onboarding::for_device(d));
                     }
+                }
+                wizard::Action::Ros(id) => {
+                    self.close_wizard();
+                    self.open_ros(id);
                 }
                 wizard::Action::Close => self.close_wizard(),
             }

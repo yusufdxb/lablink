@@ -4,7 +4,7 @@ ARG DISTRO=humble
 FROM ros:${DISTRO}-ros-base
 ARG DISTRO
 RUN for i in 1 2 3; do apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-      ros-${DISTRO}-rmw-cyclonedds-cpp ros-${DISTRO}-rmw-fastrtps-cpp \
+      ros-${DISTRO}-rmw-cyclonedds-cpp ros-${DISTRO}-rmw-fastrtps-cpp ros-${DISTRO}-example-interfaces \
       iproute2 iputils-ping iptables ufw openssh-server openssh-client procps sudo libsqlite3-0 python3-pil \
       && break; sleep 5; done \
  && mkdir -p /run/sshd && rm -rf /var/lib/apt/lists/* \

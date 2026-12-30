@@ -187,7 +187,7 @@ pub async fn run(state: Arc<State>) {
                 let nowhere = Client::new(&state.paths.socket);
                 let e = Engine {
                     here: &LocalHost,
-                    robot: &SshRemote { client: &nowhere },
+                    robot: &SshRemote::new(&nowhere),
                     relay: &SshRelay { client: &nowhere },
                     unattended: true,
                     store: &store,
@@ -334,7 +334,7 @@ async fn check(
                     .and_then(|at| {
                         Engine {
                             here: &LocalHost,
-                            robot: &SshRemote { client: &client },
+                            robot: &SshRemote::new(&client),
                             relay: &SshRelay { client: &client },
                             unattended: true,
                             store: &Store::new(&dir),

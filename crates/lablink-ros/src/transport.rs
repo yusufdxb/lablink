@@ -100,7 +100,7 @@ pub enum Commands {
 impl Commands {
     pub fn label(self) -> &'static str {
         match self {
-            Commands::NamedTopics => "only on topics named with --send",
+            Commands::NamedTopics => "only what is named with --send and --call",
             Commands::NotLimited => "NOT limited: every ROS program here can send to the robot",
         }
     }
@@ -139,7 +139,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn requested(&self, p: &Profile) -> Requested {
-        let limited = !p.send.is_empty();
+        let limited = !p.send.is_empty() || !p.call.is_empty();
         let r = |mode, source| Requested {
             mode,
             source,
@@ -210,6 +210,12 @@ pub struct Flow {
     pub large: bool,
     /// Median round trip of small test messages, both programs included.
     pub rtt_us: Option<u64>,
+    /// A message of the robot's own topics arrived too.
+    #[serde(default)]
+    pub live: bool,
+    /// Messages of its topics arrived, and not proven from whom.
+    #[serde(default)]
+    pub unproven: bool,
 }
 
 /// One connection as every client shows it.
@@ -261,8 +267,8 @@ impl Profile {
     /// Why DDS is no way for this connection, and what the choice is.
     pub fn limit_text(&self) -> String {
         format!(
-            "commands to the robot are limited to {}, and only the relay can keep that limit: with native DDS every ROS program here can send anything. Keep the limit with `lablink ros connect {d} --mode relay --allow relay`, or give it up with `lablink ros connect {d} --send none`",
-            self.send.join(", "),
+            "commands to the robot are limited to {}, and only the relay can keep that limit: with native DDS every ROS program here can send anything. Keep the limit with `lablink ros connect {d} --mode relay --allow relay`, or give it up with `lablink ros connect {d} --send none --call none`",
+            self.send.iter().chain(&self.call).cloned().collect::<Vec<_>>().join(", "),
             d = self.device
         )
     }
@@ -391,6 +397,10 @@ mod tests {
             let r = Settings::default().requested(&p);
             assert!(!permits(&r, false), "{m:?}");
             assert_eq!(permits(&r, true), !r.impossible(), "{m:?}");
+            // A service or an action is a command like any other.
+            (p.send, p.call) = (vec![], vec!["/navigate_to_pose".into()]);
+            assert!(!permits(&Settings::default().requested(&p), false));
+            (p.send, p.call) = (vec!["/goal".into()], vec![]);
         }
         assert!(p.limit_text().contains("/goal") && p.limit_text().contains("--send none"));
     }

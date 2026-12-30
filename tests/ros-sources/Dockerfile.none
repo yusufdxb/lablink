@@ -1,0 +1,6 @@
+# A computer without any ROS installation that others can log in to: the host
+# of a ROS container. Test use only.
+FROM ubuntu:24.04
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh-server openssh-client python3 iproute2 iputils-ping iptables procps ca-certificates libsqlite3-0 >/dev/null \
+ && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd && (userdel -r ubuntu 2>/dev/null || true) \
+ && useradd -m -s /bin/bash lab && mkdir -p /home/lab/.ssh && chown -R lab:lab /home/lab

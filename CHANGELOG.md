@@ -6,8 +6,83 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
+A pre-release for Linux on x86-64: any ROS 2 computer as a source, not a
+particular robot. It closes the way by which 0.4.6 could send commands to the
+wrong robot.
+
+### Behaviour changes
+
+- **Nothing is sent to a robot until it is certain which one.** `ros connect` with
+  `--send` or `--call` ends with ACTION REQUIRED (exit 7) when ROS runs on that
+  computer in several domains, in several containers, in a container and on the
+  computer itself, or when containers run there that LabLink cannot look into.
+  Until now it took the domain with the most nodes at that moment, which could
+  be another robot's. Use `--domain N` and `--container NAME` (or `none`) in
+  scripts for such computers.
+- Choosing another ROS system, or trusting a new host key of the computer, does
+  not take along what may be sent: name it again with `--send` or `--call`. If
+  both were used, both have to be named (`none` gives one up).
+- Connections made with `--send` by 0.4.6 or older wait until you connect once.
+  Until then the background service does not start their relay.
+- A connection with `--send`, `--call` or a chosen container is stored in a form
+  that 0.4.6 refuses to read. After going back to 0.4.6, disconnect and connect.
+
+  Details: [where commands go](docs/ROS.md#where-commands-go).
+
+### Added
+
+- ROS Connect: sources whose ROS runs in a Docker or Podman container, is built
+  from source or installed in a conda, pixi or RoboStack environment, whose
+  nodes belong to another account, or that only receive another computer's data
+  ([docs/ROS.md](docs/ROS.md#which-ros-on-that-computer)).
+- `ros connect --container NAME` and `--domain N` choose one of several ROS
+  systems on a computer; in the app under Advanced connection settings.
+- Relay: services, actions and parameters, each permitted by name with
+  `ros connect --call NAME`, and in the app under *Send commands*. Nothing is
+  callable by default.
+- Relay between different ROS distributions, without a download or a container.
+  Message types that the two lay out differently are named and left out.
+- A result says whether the source's own data arrives, or only test messages; in
+  the app the row *ROS data*. `live` in the `flow` of the JSON, `services` and
+  `different_types` in `relay`.
+- App, first setup: "Ask once" looks for quiet computers with one scan.
+
+### Changed
+
+- App: *Available topics* lists what is published, with types. Topics that a
+  program there only listens to are not listed any more.
+
 ### Fixed
 
+- A connection could move to another robot: when a second ROS system on the same
+  computer had more nodes, the next check or connect followed that one, commands
+  included. A connection stays with the domain it was made with. By itself LabLink
+  follows a robot to another domain only if nothing may be sent to it, its domain
+  is gone and one other is in use.
+- Security updates of two libraries that only the desktop app uses, for screen
+  readers: zbus (RUSTSEC-2026-0740) and zvariant (RUSTSEC-2026-0741).
+- What may be sent to a robot could reach another ROS system in more ways: when
+  `--domain` was given, after connecting again by hand, with ROS in containers,
+  while a relay was tested, and when the name stood for another computer. It is
+  bound to one computer, domain and container now.
+- App: text that is not a ROS domain or a container name was taken for
+  "automatic". It is an error now, and nothing starts.
+- "Live data arrives" was also said for data that a program on this computer
+  published, such as a bag that is played. The result says now when the origin
+  is not proven, which over Cyclone DDS is always so.
+- The helper that `ros2` leaves running was not recognized with current ROS
+  releases, so `ros check` never named an outdated one.
+- ROS Connect said CONNECTED in domain 0 when the nodes ran under another
+  account in another domain, and no data arrived. It uses their domain now.
+- A connection whose test messages passed was called connected although a topic
+  that speaks on the source did not arrive.
+- A relay to a source that offers only services or actions was refused.
+- With a workstation that passes on a robot's data, the reason given was that
+  nodes were started before the network changed, and the relay was not offered.
+- Setting another transport while a connect was trying several relays ended in an
+  error instead of a result.
 - `lablink ssh --help` described another build: it said that words after `--`
   that start with `-` are ssh options. They are not, in any public version since
   0.4.4; `--ssh-opt` is for those. Only the text was wrong.
@@ -16,6 +91,22 @@ All notable changes are listed here. The format follows
 
 - [Tunnels and loops](docs/AUTOMATION.md#tunnels-and-loops): what to change in
   scripts written for versions before 0.4.4.
+
+### Known limits
+
+- LabLink is not an emergency stop.
+- Ctrl-C in Jazzy's own `ros2 action send_goal` does not cancel reliably, also
+  without LabLink; by relay its request did not leave in 2 of 30 tests.
+- Robots, containers and simulators that share a ROS domain and a network hear
+  each other, and LabLink cannot always tell them apart. Give each its own domain.
+- Over Cyclone DDS it is not proven which computer sends the data that arrives.
+- Speed over DDS against plain ROS 2, in simulation: a registered limit was missed
+  in two of three runs, by at most 0.19 ms. All rounds together are within.
+- From the download to the first message by relay took 126.8 s in our test; the
+  target was 120.
+- Not verified: a physical ARM64 computer, a physical robot, and a live ROS
+  connection from a Mac. ROS Connect was tested with simulated robots, some of
+  them on real computers and networks.
 
 ## [0.4.6] - 2026-12-28
 
@@ -709,7 +800,8 @@ Earlier in the 0.3.0 cycle:
 - LabLink no longer starts, restarts or stops a systemd user service whose
   manager runs with a different home or config directory.
 
-[Unreleased]: https://github.com/yusufdxb/lablink/compare/v0.4.6...main
+[Unreleased]: https://github.com/yusufdxb/lablink/compare/v0.5.0...main
+[0.5.0]: https://github.com/yusufdxb/lablink/releases/tag/v0.5.0
 [0.4.6]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.6
 [0.4.4]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.4
 [0.4.3]: https://github.com/yusufdxb/lablink/releases/tag/v0.4.3

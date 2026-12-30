@@ -52,6 +52,14 @@ Six layers; only the first runs in CI:
   resulting state, that `ros2 topic echo/pub` works both ways where a
   connection is claimed, that the robot's node kept its process id and that
   no probe is left. `--list` names them; `--json FILE` keeps the results.
+- `tests/ros-sources/sources.py --build --bin DIR`: computers ROS data comes from
+  that are not a robot with ROS in `/opt/ros`: containers, source builds,
+  workstations in between, services of other accounts, several domains, bags;
+  other distributions; services, parameters and actions by relay, with stale,
+  cut and forbidden calls. Criteria: `tests/ros-sources/CRITERIA.md`.
+- `tests/ros-sources/newuser.py --deb FILE --out DIR`: a fresh desktop, the
+  package, real clicks: seconds and steps from the first start to the first
+  message.
 - `tests/ros-harness/isolated.py --bin target/debug`: this computer connects
   to a robot of a distribution it does not have, through a container LabLink
   builds; packages, `/opt/ros` and shell files are compared before and after.

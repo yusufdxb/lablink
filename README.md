@@ -34,16 +34,18 @@ lablink init
 
 To upgrade later, run `lablink update`.
 
-**0.4.6 is a pre-release.** The installer and `lablink update` stay at 0.4.4.
-The pictures and ROS Connect on this page are of 0.4.6. To try it, take the
+**0.5.0 is a pre-release for Linux.** The installer and `lablink update` stay at
+0.4.4. ROS Connect on this page is of 0.5.0, the pictures are of 0.4.6. Use 0.5.0
+and not 0.4.6 to send commands to a robot: 0.4.6 can send them to the wrong one.
+LabLink is not an emergency stop. To try it, take the
 `.deb` from the [releases page](https://github.com/yusufdxb/lablink/releases)
 and follow [these steps](docs/INSTALL.md#installing-a-package-you-were-given-and-going-back).
 
 Prefer to do it by hand, without root, or from source? See
 [docs/INSTALL.md](docs/INSTALL.md).
 
-On a **Mac with Apple silicon** LabLink is an unsigned preview: a disk image
-from the [releases page](https://github.com/yusufdxb/lablink/releases) that
+On a **Mac with Apple silicon** LabLink is an unsigned preview, version 0.4.6: a
+disk image from the [releases page](https://github.com/yusufdxb/lablink/releases) that
 macOS blocks until you allow it. The steps: [docs/MACOS.md](docs/MACOS.md).
 
 ## Connect your first device

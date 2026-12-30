@@ -6977,17 +6977,17 @@ limitations under the License.
 ## Apache License 2.0
 
 Used by:
-- lablink-cli 0.4.6 (https://github.com/yusufdxb/lablink)
-- lablink-core 0.4.6 (https://github.com/yusufdxb/lablink)
-- lablink-daemon 0.4.6 (https://github.com/yusufdxb/lablink)
-- lablink-discovery 0.4.6 (https://github.com/yusufdxb/lablink)
-- lablink-doctor 0.4.6 (https://github.com/yusufdxb/lablink)
-- lablink-files 0.4.6 (https://github.com/yusufdxb/lablink)
-- lablink-gui 0.4.6 (https://github.com/yusufdxb/lablink)
-- lablink-platform 0.4.6 (https://github.com/yusufdxb/lablink)
-- lablink-ros 0.4.6 (https://github.com/yusufdxb/lablink)
-- lablink-setup 0.4.6 (https://github.com/yusufdxb/lablink)
-- lablink-ssh 0.4.6 (https://github.com/yusufdxb/lablink)
+- lablink-cli 0.5.0 (https://github.com/yusufdxb/lablink)
+- lablink-core 0.5.0 (https://github.com/yusufdxb/lablink)
+- lablink-daemon 0.5.0 (https://github.com/yusufdxb/lablink)
+- lablink-discovery 0.5.0 (https://github.com/yusufdxb/lablink)
+- lablink-doctor 0.5.0 (https://github.com/yusufdxb/lablink)
+- lablink-files 0.5.0 (https://github.com/yusufdxb/lablink)
+- lablink-gui 0.5.0 (https://github.com/yusufdxb/lablink)
+- lablink-platform 0.5.0 (https://github.com/yusufdxb/lablink)
+- lablink-ros 0.5.0 (https://github.com/yusufdxb/lablink)
+- lablink-setup 0.5.0 (https://github.com/yusufdxb/lablink)
+- lablink-ssh 0.5.0 (https://github.com/yusufdxb/lablink)
 - ab_glyph 0.2.33 (https://github.com/alexheretic/ab-glyph)
 - ab_glyph_rasterizer 0.1.10 (https://github.com/alexheretic/ab-glyph)
 - accesskit 0.25.2 (https://github.com/AccessKit/accesskit)
@@ -7640,11 +7640,11 @@ SOFTWARE.
 ## MIT License
 
 Used by:
-- zbus 5.19.0 (https://github.com/z-galaxy/zbus/)
-- zbus_macros 5.19.0 (https://github.com/z-galaxy/zbus/)
+- zbus 5.19.2 (https://github.com/z-galaxy/zbus/)
+- zbus_macros 5.19.2 (https://github.com/z-galaxy/zbus/)
 - zbus_names 4.3.5 (https://github.com/z-galaxy/zbus/)
 - zbus_xml 5.2.1 (https://github.com/z-galaxy/zbus/)
-- zvariant 5.15.1 (https://github.com/z-galaxy/zbus/)
+- zvariant 5.15.2 (https://github.com/z-galaxy/zbus/)
 - zvariant_derive 5.15.1 (https://github.com/z-galaxy/zbus/)
 
 ```text
@@ -8114,7 +8114,7 @@ Used by:
 - zbus-lockstep-macros 0.5.2 (https://github.com/luukvanderduim/zbus-lockstep)
 - zbus-lockstep 0.5.2 (https://github.com/luukvanderduim/zbus-lockstep)
 - zmij 1.0.23 (https://github.com/dtolnay/zmij)
-- zvariant_utils 4.2.0 (https://github.com/z-galaxy/zbus/)
+- zvariant_utils 4.2.1 (https://github.com/z-galaxy/zbus/)
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -9032,4 +9032,4 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-<!-- Cargo.lock sha256: a5a701d76289c96c196ce6c341a0673b5f964a298e945533af7e6eae8da554a0 -->
+<!-- Cargo.lock sha256: 15df22d174be4354a656ecdfc0782400856c6dc07bfde5582d6198c4dc35a246 -->

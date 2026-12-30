@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE))
 import run as T  # noqa: E402
 
 BENCH = HERE.parent.parent / "crates/lablink-ros/src/py/bench.py"
-WAYS = ["native", "dds", "direct", "relay"]
+WAYS = ["native", "dds", "direct", "auto", "relay"]
 LOADS = {"small": dict(size=1000, hz=100, stream_size=1, stream_hz=0),
          "sensors": dict(size=1000, hz=100, stream_size=500_000, stream_hz=15)}
 ENV = "~/.local/state/lablink/ros/lab+robot/env.sh"
@@ -34,10 +34,13 @@ def connect(w, way, link=None):
                 raise RuntimeError("something of LabLink's still runs")
         time.sleep(2)
         return 0.0, None
+    # A topic named for the relay limits commands, and DDS is refused then.
+    if w.ros("status")["connections"]:
+        w.ros("disconnect", "robot")
     t = time.time(); a = ["--allow", "relay", "--send", "/cmd"] if way == "relay" else []
     v = w.ros("connect", "robot", "--mode", way, *a)
-    e = v["transport"]["effective"]; want = {"dds": "managed-dds"}.get(way, way)
-    assert e == want, (way, e, v["summary"])
+    e = v["transport"]["effective"]; want = {"dds": ("managed-dds",), "auto": ("managed-dds", "native-dds", "direct")}.get(way, (way,))
+    assert e in want, (way, e, v["summary"])
     return time.time() - t, v
 
 
@@ -112,7 +115,7 @@ def latency(a, rmw):
     w, rows = world("perf", 190, a.bin, rmw), []
     try:
         for i in range(a.runs):
-            for way in random.sample(WAYS, 4):
+            for way in random.sample(WAYS, len(WAYS)):
                 sec, _ = connect(w, way)
                 for load in LOADS:
                     r = quiet(lambda: bench(w, way, rmw, load, a.seconds))
@@ -209,7 +212,9 @@ def judge(rows):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); p.add_argument("--bin"); p.add_argument("--out", type=Path, required=True); p.add_argument("--rmw", default="cyclone", choices=["cyclone", "fast"])
     p.add_argument("--runs", type=int, default=5); p.add_argument("--seconds", type=int, default=10); p.add_argument("--part", default="latency"); p.add_argument("--judge", nargs="*")
+    p.add_argument("--ways", help="only these, by commas")
     a = p.parse_args()
+    if a.ways: WAYS[:] = a.ways.split(",")
     if a.judge:
         sys.exit(not judge([r for f in a.judge for r in json.loads(Path(f).read_text())]))
     rmw = T.CYC if a.rmw == "cyclone" else T.FAST

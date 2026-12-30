@@ -869,6 +869,43 @@ closing = []  # [Ledger, gone, when, wall clock]: ended, but the trace is not re
 offers = {}   # name -> [id, type, qos, subscription or None, made from]: carried away from here
 imports = {}  # id -> [name, publisher, wanted, must be re-encoded, type, latched, last number, best effort]: brought here
 skipped = set()   # types this end cannot load
+differs = set()   # types that are laid out differently at the two ends
+layouts = {}
+BASIC = {"float": 1, "double": 2, "long double": 3, "char": 4, "wchar": 5, "boolean": 6, "octet": 7, "uint8": 8, "int8": 9,
+         "uint16": 10, "int16": 11, "uint32": 12, "int32": 13, "uint64": 14, "int64": 15}
+
+
+def layout_of(T, depth=0):
+    """How its messages are laid out. The same words as in lablink_ros_relay.cpp."""
+    out = "{"
+    for f, t in zip(T.get_fields_and_field_types(), T.SLOT_TYPES) if depth < 20 else ():
+        size = ""
+        if hasattr(t, "value_type"):
+            most = getattr(t, "maximum_size", None)
+            size = "[<%d]" % most if most is not None else "[%d]" % getattr(t, "size", 0)
+            t = t.value_type
+        bound = getattr(t, "maximum_size", None)
+        if hasattr(t, "typename"):
+            word = str(BASIC[t.typename])
+        elif hasattr(t, "namespaces"):
+            word = layout_of(get_message("/".join(t.namespaces + [t.name])), depth + 1)
+        else:
+            word = "17" if "WString" in type(t).__name__ else "16"
+        out += f + ":" + word + ("<%d" % bound if bound else "") + size + ";"
+    return out + "}"
+
+
+def layout(ty):
+    if ty not in layouts:
+        try:
+            h = 1469598103934665603
+            for c in layout_of(get_message(ty)).encode():
+                h = (h ^ c) * 1099511628211 % (1 << 64)
+            layouts[ty] = "%016x" % h
+        except Exception:
+            return ""  # not kept: made-up names must not fill the memory
+    return layouts[ty]
+
 theirs, said = [], None  # the robot's, and what was last told
 conflicts = set()
 remote = {}   # the robot's report of what its side of the link does
@@ -1042,9 +1079,10 @@ def scan():
         be, tl = ends(infos)
         next_id += 1
         offers[name] = [next_id, ty, (be, tl), None, made.get(name, name)]
-        tx.ordered(OFFER, json.dumps([next_id, name, ty, be, tl]).encode())
+        tx.ordered(OFFER, json.dumps([next_id, name, ty, be, tl, layout(ty)]).encode())
 
 
+NO_CALLS = "services and actions need the compiled relay at both ends, which does not run here; nothing named with --call is carried"
 BUSY = "messages were lost before LabLink could read them: that computer is too busy at times, or its own network loses them"
 busy = [-1e9, 0]  # when that was last seen, and how many by then
 PARTS = ("lost", "unsure", "delayed", "reordered", "doubled")
@@ -1308,13 +1346,16 @@ def handle():
         elif kind == ACK:
             tx.ack(*struct.unpack("<QQQ", b))
         elif kind == OFFER:
-            i, name, ty, be, tl = json.loads(b)
+            i, name, ty, be, tl, *more = json.loads(b)
             # The other machine's names are only names: checked like input.
             ok = (isinstance(name, str) and isinstance(ty, str) and NAME.match(name)
                   and TYPE.match(ty) and len(imports) < MAX_TOPICS and int(i) not in imports
                   and all(x[0] != name for x in imports.values())
                   and carried(name, not HERE))
             if not ok:
+                continue
+            if more and more[0] and layout(ty) and more[0] != layout(ty):
+                note(differs, ty)
                 continue
             try:
                 T = get_message(ty)
@@ -1329,7 +1370,7 @@ def handle():
             r = json.loads(b)  # only what is known, and never more of it
             r = r if isinstance(r, dict) else {}
             for k in ("rate_bps", "full", "dropped", "dropped_by", "traffic_bps", "unpublished", "thinned", "problems",
-                      "unwanted", "uncounted", "open") + PARTS:
+                      "unwanted", "uncounted", "open", "differs") + PARTS:
                 remote[k] = r.get(k, 0)
         elif kind == GONE:
             x = imports.pop(struct.unpack("<I", b)[0], None)
@@ -1429,8 +1470,10 @@ def stats():
         "open": tally("open") + number("open"),
         "silent_ms": int((time.monotonic() - last_rx[0]) * 1000),
         "rate_bps": number("rate_bps"), "link_full": bool(remote.get("full")) or counts["late"] > was_late[0],
-        "thinned": number("thinned"), "unsupported": [str(x)[:200] for x in p[:3]] if isinstance(p := remote.get("problems"), list) else [],
+        "thinned": number("thinned"), "unsupported": ([NO_CALLS] if C.get("call") else []) + ([str(x)[:200] for x in p[:3] if x != NO_CALLS] if isinstance(p := remote.get("problems"), list) else []),
         "dropped_by": named(remote.get("dropped_by")), "traffic_bps": named(remote.get("traffic_bps")),
+        "services": 0,
+        "different_types": sorted(differs | {t for t in (remote.get("differs") or [] if isinstance(remote.get("differs"), list) else []) if isinstance(t, str) and TYPE.match(t)})[:10],
         "missing_types": sorted(skipped)[:10], "missing_on_robot": theirs,
         "conflicts": sorted(conflicts)[:10]}) + "\n")
     sys.stderr.flush()
@@ -1492,7 +1535,7 @@ while True:
         if not HERE and now - t_load >= 2.0:
             t_load = now
             names = {o[0]: n[:200] for n, o in offers.items()}
-            tx.put(LOAD, json.dumps(dict(tx.load(names), unpublished=counts["unpublished"], thinned=counts["thinned"], unwanted=tx.unwanted,
+            tx.put(LOAD, json.dumps(dict(tx.load(names), unpublished=counts["unpublished"], differs=sorted(differs)[:10], thinned=counts["thinned"], unwanted=tx.unwanted,
                                          uncounted=uncounted()[:200], open=tally("open"), **{k: tally(k) for k in PARTS},
                                          problems=([BUSY] if now - busy[0] < 60 else []) + sorted(problems)[:2])).encode())
         if HERE and (now - t_stat >= 5.0 or (counts["peer"], len(skipped), len(theirs), remote.get("full")) != told):

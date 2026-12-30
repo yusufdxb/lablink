@@ -22,6 +22,12 @@ fn addr(i: &str, net: &str) -> Addr {
 
 fn machine(name: &str, ip: &str, distro: &str) -> Inspection {
     let mut i = Inspection {
+        domains: Default::default(),
+        container: None,
+        contained: false,
+        beside: false,
+        unseen: false,
+        containers: vec![],
         device: name.into(),
         host: Host {
             hostname: name.into(),
@@ -64,6 +70,7 @@ pub(crate) fn with_ros(i: &mut Inspection, distro: Option<&str>) {
     i.distro = distro.map(str::to_string);
     i.distros = distro
         .map(|d| Distro {
+            setup: None,
             name: d.into(),
             ros2_cli: true,
             prefix: None,
@@ -317,6 +324,7 @@ fn delivered() -> Delivery {
         here: s.clone(),
         robot: s,
         expected: vec![],
+        relay: false,
     }
 }
 
@@ -442,6 +450,7 @@ fn announced_addresses_are_compared_with_the_path() {
         here: DeliverySide::default(),
         robot: DeliverySide::default(),
         expected: vec![],
+        relay: false,
     };
     d.robot.announced = vec![announced("10.9.0.11", &["10.9.0.11", "172.17.0.1"])];
     assert!(locators(&f, &d).is_empty(), "one that is right is enough");
@@ -483,6 +492,7 @@ fn discovery_and_delivery_are_told_apart() {
                 ..Default::default()
             },
             expected: vec![],
+            relay: false,
         };
         delivery_causes(&f, true, &Ok(d), None)
             .into_iter()

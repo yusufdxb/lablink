@@ -63,6 +63,21 @@ fn duration(s: &str) -> Result<Duration, String> {
     }
 }
 
+/// `--domain`: a number, or whatever most nodes use.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Wanted {
+    Auto,
+    Domain(u32),
+}
+
+fn domain(s: &str) -> Result<Wanted, String> {
+    match s.parse::<u32>() {
+        _ if s == "auto" => Ok(Wanted::Auto),
+        Ok(d) if d <= 232 => Ok(Wanted::Domain(d)),
+        _ => Err("a ROS domain is a number from 0 to 232, or `auto`".into()),
+    }
+}
+
 /// When a permission given now for `d` ends.
 fn until(d: Option<Duration>) -> Option<u64> {
     d.map(|d| now_ms() + d.as_millis() as u64)
@@ -95,6 +110,11 @@ pub enum RosAction {
         /// While topics are named only a relay is used: DDS cannot hold the others back.
         #[arg(long = "send", value_name = "TOPIC")]
         send: Vec<String>,
+        /// A service, an action, or a node (for its parameters) of the robot that programs
+        /// here may call (repeatable; replaces the stored list, `none` clears it). The robot
+        /// acts on it. As with --send only a relay is used while something is named.
+        #[arg(long = "call", value_name = "NAME")]
+        call: Vec<String>,
         /// Carry at most HZ messages per second of a robot topic (repeatable; replaces
         /// the stored list, `none` clears it). Relay only; never for topics you --send.
         #[arg(long = "rate", value_name = "TOPIC=HZ")]
@@ -113,8 +133,18 @@ pub enum RosAction {
         /// SSH. auto: the best of these. It never changes to another one by itself.
         #[arg(long, value_parser = mode, conflicts_with = "via", value_name = "dds|direct|relay|auto")]
         mode: Option<Mode>,
+        /// The ROS system in this container on the device (docker or podman; the login there
+        /// must be allowed to use it). `none`: the device's own ROS. `auto`: LabLink looks. Stored. Needed only when
+        /// LabLink does not find the right one by itself.
+        #[arg(long, value_name = "NAME")]
+        container: Option<String>,
+        /// The ROS domain to connect to, when the device runs ROS in several. `auto`: the one
+        /// most of its nodes use, but while something may be sent (--send, --call) the one that was
+        /// named for. Stored.
+        #[arg(long, value_parser = domain, value_name = "N|auto")]
+        domain: Option<Wanted>,
         /// Show the DDS configuration that would be tried, and change nothing.
-        #[arg(long, conflicts_with_all = ["allow", "topics", "send", "rates", "jpeg", "via", "mode", "overlays"])]
+        #[arg(long, conflicts_with_all = ["allow", "topics", "send", "call", "rates", "jpeg", "via", "mode", "overlays", "container", "domain"])]
         preview: bool,
         /// setup.bash of a workspace with extra message packages (repeatable; replaces the stored list).
         #[arg(long = "overlay", value_name = "PATH")]
@@ -347,6 +377,7 @@ fn stored(store: &Store, device: &str) -> Result<Profile, Fail> {
 /// cannot say (undoing local changes must not need the robot).
 fn located_or_stored(client: &Client, id: &str) -> Located {
     locate(client, id).unwrap_or(Located {
+        host: vec![],
         id: id.to_string(),
         ip: None,
         via_gateway: false,
@@ -379,7 +410,7 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
             eprintln!("  {}...", p(m));
         }
     };
-    let robot = SshRemote { client };
+    let robot = SshRemote::new(client);
     let engine = Engine {
         here: &LocalHost,
         robot: &robot,
@@ -397,10 +428,13 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
             lasting,
             topics,
             send,
+            call,
             rates,
             jpeg,
             via,
             mode,
+            container,
+            domain,
             preview,
             overlays,
             json,
@@ -425,11 +459,14 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
             if store_allow
                 || !topics.is_empty()
                 || !send.is_empty()
+                || !call.is_empty()
                 || !overlays.is_empty()
                 || !rates.is_empty()
                 || !jpeg.is_empty()
                 || via.is_some()
                 || mode.is_some()
+                || container.is_some()
+                || domain.is_some()
             {
                 let bad = |m| Fail::new(exit::USAGE, "bad_request", m);
                 engine
@@ -439,12 +476,32 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                                 p.grant(*a, until(lasting));
                             }
                         }
+                        (p.named_send, p.named_call) = (!send.is_empty(), !call.is_empty());
+                        p.named_source = container.is_some() || domain.is_some();
                         if !send.is_empty() {
                             p.send = if send == ["none"] {
                                 vec![]
                             } else {
                                 send.clone()
                             };
+                        }
+                        if !call.is_empty() {
+                            let named = if call == ["none"] {
+                                vec![]
+                            } else {
+                                call.clone()
+                            };
+                            if let Some(x) =
+                                named.iter().find(|x| !lablink_ros::script::valid_topic(x))
+                            {
+                                return Err(format!(
+                                    "'{x}' is not an absolute ROS name such as /navigate_to_pose"
+                                ));
+                            }
+                            if named.len() > 20 {
+                                return Err("at most 20 names with --call".into());
+                            }
+                            p.call = named;
                         }
                         reshape(p, &rates, &jpeg)?;
                         if let Some(v) = &via {
@@ -454,6 +511,17 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                         if mode.is_some() {
                             p.mode = mode;
                             p.prefer_relay = false;
+                        }
+                        if let Some(c) = &container {
+                            if !lablink_ros::script::Container::valid_name(c) {
+                                return Err(format!("'{c}' is not the name of a container"));
+                            }
+                            p.source.container = Some(c.clone()).filter(|c| c != "auto");
+                        }
+                        match domain {
+                            Some(Wanted::Domain(d)) => p.source.domain = Some(d),
+                            Some(Wanted::Auto) => p.source.domain = None,
+                            None => {}
                         }
                         if !topics.is_empty() {
                             p.watch = topics.clone();
@@ -634,6 +702,7 @@ pub fn cmd_ros(client: &Client, action: RosAction) -> R {
                     .map_err(|e| Fail::new(exit::USAGE, "bad_request", format!("--allow: {e}")))?
             };
             let at = Located {
+                host: vec![],
                 id,
                 ip: None,
                 via_gateway: false,
@@ -842,9 +911,22 @@ fn status(st: &Store, device: Option<String>, json: bool) -> R {
         }
         for pr in ok
             .iter()
-            .filter(|p| p.relay().is_some() && !p.send.is_empty())
+            .filter(|p| p.relay().is_some() && p.requested.limited)
         {
-            println!("  sent to {}: {}", p(&pr.device), p(&pr.send.join(", ")));
+            println!(
+                "  sent to {}: {}",
+                p(&pr.device),
+                p(&format!(
+                    "{} ({})",
+                    pr.send
+                        .iter()
+                        .chain(&pr.call)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    pr.target().describe()
+                ))
+            );
         }
         for e in errors {
             eprintln!("lablink: {}", p(e));

@@ -243,7 +243,7 @@ its ordinary SSH session; 3 runs each):
 | Modes, faults, corrections, rollback, older versions | **Simulation**, `tests/ros-transport/run.py` |
 | Performance | **Simulation**, and **real** workstations as above |
 | The robot's side on ARM64 (SSH, inspection, the relay's program) | **Emulation**, `tests/ros-campaign/arm64.py`; no DDS between machines, nothing about speed |
-| Physical robot, Jetson, real Wi-Fi or a shared LAN between two machines | **Not tested**; [January checklist](ROS_JANUARY_CHECKLIST.md) |
+| Physical robot, Jetson, real Wi-Fi or a shared LAN between two machines | **Not tested**; [checklist](ROS_HARDWARE_CHECKLIST.md) |
 
 ## Large messages and Cyclone DDS
 

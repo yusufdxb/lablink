@@ -39,6 +39,7 @@ HOME, VENV = D / "home", D / "venv"
 BASE = {"/beacon": "std_msgs/msg/String", "/scan": "sensor_msgs/msg/LaserScan"}
 HOUSE = {"/rosout", "/parameter_events"}
 RELAY = ("--allow", "relay", "--for", "20m")
+GONE_S = 2.0  # a helper that lives longer after a disconnect is a failure
 bad = 0
 # Only what a login has, plus the two things that broke Humble's `ros2 security`.
 ENV = dict(PATH=f"{VENV}/bin:/usr/bin:/bin", HOME=str(HOME), USER=os.environ.get("USER", "user"),
@@ -206,7 +207,13 @@ def run():
             shows("F9 and is seen when it is back", BASE, within=30)
         if i % 2:
             r = ll("ros", "disconnect", "robot")
-            put(f"F9 disconnect {i}: no helper with old keys is left", r.returncode == 0 and not helpers(), left=helpers())
+            # `ros2 daemon stop` returns when the helper answers no more; its
+            # process ends a moment later (0.12 s at most in 21 tries).
+            t0 = time.monotonic()
+            while helpers() and time.monotonic() - t0 < GONE_S:
+                time.sleep(0.02)
+            took, left = round(time.monotonic() - t0, 2), helpers()
+            put(f"F9 disconnect {i}: no helper with old keys is left", r.returncode == 0 and not left, left=left, seconds=took)
     for i in (1, 2):
         ok, how, why = connect("dds")
         put(f"to DDS {i}", ok and how in ("managed-dds", "native-dds"), effective=how, summary=why)

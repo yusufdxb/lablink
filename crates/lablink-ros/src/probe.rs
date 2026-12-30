@@ -30,6 +30,11 @@ pub const DELIVERY_S: u32 = 12;
 const EXCHANGE_S: u32 = 6;
 /// Seconds to see whether ROS works on one machine alone, after a failure.
 const LOCAL_S: u32 = 10;
+/// Seconds to hear a message of the robot's own topics. It ends with the first.
+pub const LIVE_S: u32 = 4;
+/// And before it is said that they do not arrive. Without multicast, Cyclone
+/// DDS introduces a new listener to running nodes every 8 s.
+pub const LIVE_LONG_S: u32 = 14;
 const NET_S: u32 = 3;
 /// Larger than one datagram: shows whether fragments survive the path.
 const BIG: u32 = 60_000;
@@ -286,6 +291,10 @@ pub struct Watched {
     pub type_name: Option<String>,
     pub publishers: u32,
     pub received: u32,
+    /// Ids of its publishers, and of those that this machine can prove to be
+    /// programs of its own.
+    pub gids: Vec<String>,
+    pub own: Vec<String>,
     /// `no-publisher`, `missing-type` or `failed`.
     pub error: Option<String>,
     pub detail: Option<String>,
@@ -305,6 +314,8 @@ pub struct DeliverySide {
     pub nodes: Vec<String>,
     pub topics: Vec<Topic>,
     pub watched: Vec<Watched>,
+    /// Topics of the robot's own that were listened to for a moment.
+    pub live: Vec<Watched>,
     pub graph_error: Option<String>,
     pub error: Option<String>,
     /// Messages between a publisher and a subscriber on this machine alone.
@@ -351,6 +362,43 @@ pub struct Delivery {
     /// query found them.
     #[serde(default)]
     pub expected: Vec<String>,
+    /// Through LabLink's relay, not by DDS.
+    #[serde(default)]
+    pub relay: bool,
+}
+
+/// What was heard of the robot's own topics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Live {
+    /// A message of this topic arrived here.
+    Arrives(String),
+    /// Messages of this topic arrived, but it is not proven that the robot
+    /// publishes them: another computer in the domain, or a program here, may.
+    Unproven(String),
+    /// Messages of this topic were heard on the robot, none arrived here.
+    Lost(String),
+    /// These topics have publishers, but nobody heard a message.
+    Silent(Vec<String>),
+    /// Nothing is published there.
+    Nothing,
+}
+
+impl Live {
+    /// For a person.
+    pub fn describe(&self) -> String {
+        match self {
+            Live::Arrives(t) => format!("live data arrives ({t})"),
+            Live::Unproven(t) => format!("messages arrive on {t}; it is not proven that the robot itself publishes them, another program in this ROS domain may"),
+            Live::Lost(t) => format!("{t} speaks on the robot and does not arrive here"),
+            Live::Silent(t) => format!(
+                "only test messages so far: no message of {} was seen here yet",
+                t.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+            ),
+            Live::Nothing => {
+                "only test messages so far: nothing publishes a topic there yet".into()
+            }
+        }
+    }
 }
 
 impl Delivery {
@@ -370,6 +418,68 @@ impl Delivery {
             to_robot: self.to_robot(),
             large: self.large(),
             rtt_us: self.here.rtt_us.or(self.robot.rtt_us),
+            live: matches!(self.live(), Live::Arrives(_)),
+            unproven: matches!(self.live(), Live::Unproven(_)),
+        }
+    }
+    /// A topic was heard there and not here, if only once: look longer.
+    pub fn suspect(&self) -> bool {
+        !matches!(self.live(), Live::Arrives(_) | Live::Unproven(_))
+            && self.robot.live.iter().any(|r| {
+                let here = |h: &Watched| h.topic == r.topic && h.error.is_none();
+                r.received > 0 && self.here.live.iter().any(here)
+            })
+    }
+
+    /// Whether the robot's own data arrives.
+    pub fn live(&self) -> Live {
+        // By relay all that is offered here was read in the robot's own ROS
+        // domain, through the session with that computer.
+        let relay = self.relay;
+        // Not whatever else speaks here: a bag, or a node of this computer.
+        // Every publisher of the topic has to be one that the robot's end knows
+        // to be a program of its own.
+        let robots = |h: &Watched| {
+            let own = self.robot.live.iter().find(|w| w.topic == h.topic);
+            !h.gids.is_empty() && own.is_some_and(|w| h.gids.iter().all(|g| w.own.contains(g)))
+        };
+        let heard = |h: &&Watched| h.received > 0;
+        if let Some(h) = self
+            .here
+            .live
+            .iter()
+            .filter(heard)
+            .find(|h| relay || robots(h))
+        {
+            return Live::Arrives(h.topic.clone());
+        }
+        if let Some(h) = self.here.live.iter().find(heard) {
+            return Live::Unproven(h.topic.clone());
+        }
+        // Heard there while this computer listened to the same topic.
+        let lost = self.robot.live.iter().find(|r| {
+            r.received > 1
+                && self
+                    .here
+                    .live
+                    .iter()
+                    .any(|h| h.topic == r.topic && h.error.is_none())
+        });
+        if let Some(r) = lost {
+            return Live::Lost(r.topic.clone());
+        }
+        let known: Vec<String> = self
+            .robot
+            .live
+            .iter()
+            .chain(&self.here.live)
+            .map(|w| w.topic.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        match known.is_empty() {
+            true => Live::Nothing,
+            false => Live::Silent(known),
         }
     }
     pub fn both_ways(&self) -> bool {
@@ -435,6 +545,10 @@ pub struct DeliveryPlan<'a> {
     pub here: HereEnv<'a>,
     pub robot: &'a QueryEnv,
     pub watch: &'a [String],
+    /// Seconds to hear a message of the robot's own topics ([`LIVE_S`]).
+    pub live_s: u32,
+    /// Topics that go to the robot: no data of its own.
+    pub send: &'a [String],
     /// Names of nodes known to run on the robot.
     pub expected: Vec<String>,
     /// Seconds to keep listening after messages passed, for the graph.
@@ -470,11 +584,11 @@ pub fn run_delivery(
                "tx": format!("/lablink_probe_{hex}_{tx}"),
                "rx": format!("/lablink_probe_{hex}_{rx}"),
                "tx_nonce": tn, "rx_nonce": rn, "big": BIG, "duration": DELIVERY_S, "exchange": EXCHANGE_S,
-               "settle": p.settle, "watch": watch, "watch_s": 6,
+               "settle": p.settle, "live_s": p.live_s, "send": p.send, "watch": watch, "watch_s": 6,
                "spdp_port": port_range(p.domain).0, "join": join,
                "relay": matches!(&p.here, HereEnv::Managed(s, _) if s.relay)})
     };
-    let limit = DELIVERY_S + EXCHANGE_S + LOCAL_S + 18;
+    let limit = DELIVERY_S + EXCHANGE_S + LOCAL_S + p.live_s + 18;
     let ca = cfg(
         "here",
         "to_robot",
@@ -513,6 +627,7 @@ pub fn run_delivery(
         s.nodes.truncate(300);
         s.topics.truncate(300);
         s.announced.truncate(100);
+        s.live.truncate(4);
         s.announced
             .iter_mut()
             .for_each(|a| a.addresses.truncate(16));
@@ -527,6 +642,7 @@ pub fn run_delivery(
         here: bounded(payload(a)?),
         robot: bounded(payload(b)?),
         expected: p.expected.clone(),
+        relay: matches!(&p.here, HereEnv::Managed(s, _) if s.relay),
     })
 }
 
@@ -712,6 +828,7 @@ mod tests {
             here: DeliverySide::default(),
             robot: DeliverySide::default(),
             expected: vec![],
+            relay: false,
         };
         d.here.small_rx = 5;
         assert!(!d.both_ways());
@@ -728,6 +845,77 @@ mod tests {
         assert_eq!(d.graph_visible(), Some(true));
         d.here.nodes.clear();
         assert_eq!(d.graph_visible(), Some(false));
+    }
+
+    #[test]
+    fn test_messages_are_not_taken_for_the_robots_data() {
+        let w = |t: &str, n: u32| Watched {
+            topic: t.into(),
+            received: n,
+            ..Default::default()
+        };
+        let live = |here: Vec<Watched>, robot: Vec<Watched>| {
+            let side = |live| DeliverySide {
+                small_rx: 3,
+                live,
+                ..Default::default()
+            };
+            Delivery {
+                here: side(here),
+                robot: side(robot),
+                expected: vec![],
+                relay: false,
+            }
+            .live()
+        };
+        let p = |t: &str, n: u32, gids: &[&str], own: &[&str]| Watched {
+            gids: gids.iter().map(|g| g.to_string()).collect(),
+            own: own.iter().map(|g| g.to_string()).collect(),
+            ..w(t, n)
+        };
+        assert_eq!(live(vec![], vec![]), Live::Nothing);
+        // The robot proves that the only publisher is its own.
+        assert_eq!(
+            live(
+                vec![p("/scan", 1, &["a"], &[])],
+                vec![p("/scan", 0, &["a"], &["a"])]
+            ),
+            Live::Arrives("/scan".into())
+        );
+        // A bag that plays somewhere else, alone or beside the robot, and a
+        // robot that cannot tell: messages, and no claim whose they are.
+        for (here, robot, own) in [
+            (vec!["b"], vec!["b"], vec![]),
+            (vec!["a", "b"], vec!["a", "b"], vec!["a"]),
+            (vec!["a"], vec!["a"], vec![]),
+            (vec![], vec!["a"], vec!["a"]),
+        ] {
+            assert_eq!(
+                live(
+                    vec![p("/scan", 9, &here, &[])],
+                    vec![p("/scan", 9, &robot, &own)]
+                ),
+                Live::Unproven("/scan".into())
+            );
+        }
+        assert_eq!(
+            live(vec![w("/scan", 9)], vec![]),
+            Live::Unproven("/scan".into())
+        );
+        assert_eq!(
+            live(vec![w("/scan", 0)], vec![w("/scan", 9)]),
+            Live::Lost("/scan".into())
+        );
+        // One message may have come before this end listened, and a topic this
+        // end did not listen to proves nothing.
+        assert_eq!(
+            live(vec![w("/a", 0)], vec![w("/a", 1)]),
+            Live::Silent(vec!["/a".into()])
+        );
+        assert!(matches!(
+            live(vec![w("/a", 0)], vec![w("/b", 5)]),
+            Live::Silent(_)
+        ));
     }
 
     #[test]
