@@ -260,11 +260,6 @@ impl Facts {
         v.truncate(48);
         v
     }
-
-    /// The robot has running ROS nodes.
-    pub fn robot_nodes_running(&self) -> bool {
-        self.robot.effective_source == EnvSource::RunningNodes
-    }
 }
 
 /// Paths worth testing, most promising first: a shared network that holds

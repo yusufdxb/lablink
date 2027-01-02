@@ -15,8 +15,7 @@ pub const UNIT_NAME: &str = "lablinkd.service";
 // On macOS a launchd agent stands behind the same functions.
 #[cfg(target_os = "macos")]
 pub use crate::launchd::{
-    control, definition_text, explain_down, install, last_log_lines, status, systemd_available,
-    uninstall, unit_state,
+    control, definition_text, explain_down, install, last_log_lines, status, uninstall, unit_state,
 };
 /// What `install-service --print` shows.
 #[cfg(not(target_os = "macos"))]

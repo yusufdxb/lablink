@@ -99,10 +99,6 @@ impl Firewall {
         }
         v
     }
-
-    pub fn known(&self) -> bool {
-        self.services.values().any(|s| !s.is_empty()) || self.ufw_enabled.is_some()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -293,24 +289,8 @@ impl Inspection {
             .unwrap_or_else(|| env::default_rmw(self.distro.as_deref()).to_string())
     }
 
-    pub fn addresses_on(&self, iface: &str) -> Vec<Ipv4Net> {
-        self.addresses
-            .iter()
-            .filter(|a| a.interface == iface)
-            .map(|a| a.net)
-            .collect()
-    }
-
     pub fn link(&self, name: &str) -> Option<&Link> {
         self.links.iter().find(|l| l.name == name)
-    }
-
-    /// The interface whose subnet holds `ip`.
-    pub fn interface_for(&self, ip: Ipv4Addr) -> Option<&str> {
-        self.addresses
-            .iter()
-            .find(|a| a.net.contains(&ip) && !a.net.addr().is_loopback())
-            .map(|a| a.interface.as_str())
     }
 }
 
@@ -868,9 +848,8 @@ mod tests {
         assert_eq!(d[0].rmws, ["rmw_fastrtps_cpp", "rmw_cyclonedds_cpp"]);
         let f = parse_firewall(&s("ufw=inactive\nfirewalld=\nnftables=active\nENABLED=no"));
         assert_eq!(f.active(), ["nftables"]);
-        assert!(f.known());
         let f = parse_firewall(&s("ufw=\nfirewalld=\nnftables="));
-        assert!(!f.known());
+        assert!(f.services.values().all(|s| s.is_empty()) && f.ufw_enabled.is_none());
         let dm = parse_daemons(&s(
             "pid=55 --rmw-implementation rmw_cyclonedds_cpp --ros-domain-id 7 ",
         ));

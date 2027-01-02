@@ -199,14 +199,6 @@ impl Registry {
         })
     }
 
-    pub fn status_all(&self, now: u64) -> Vec<DeviceStatus> {
-        self.devices
-            .values()
-            .filter(|d| !self.is_tailnet(&d.site))
-            .filter_map(|d| self.status(&d.id, now))
-            .collect()
-    }
-
     /// Device ids in a scope: one site, every site, or (default) the sites
     /// that are not AWAY. A tailnet's machines are listed only when that
     /// tailnet is named: what scripts and `doctor` see without naming one

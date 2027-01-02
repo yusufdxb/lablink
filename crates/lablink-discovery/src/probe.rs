@@ -22,19 +22,6 @@ pub enum TcpOutcome {
     Error(String),
 }
 
-impl TcpOutcome {
-    /// The host answered at layer 3/4 (open or refused).
-    pub fn host_up(&self) -> bool {
-        matches!(self, TcpOutcome::Open(_) | TcpOutcome::Refused(_))
-    }
-    pub fn rtt(&self) -> Option<Duration> {
-        match self {
-            TcpOutcome::Open(d) | TcpOutcome::Refused(d) => Some(*d),
-            _ => None,
-        }
-    }
-}
-
 /// Connect to `addr` and immediately close. Note: on an SSH server this
 /// appears in the server log as a pre-auth disconnect, which is why the daemon
 /// prefers ICMP for liveness and probes TCP/22 at a lower rate.
@@ -209,7 +196,6 @@ mod tests {
         drop(l);
         let c = tcp_probe(open, Duration::from_secs(1)).await;
         assert!(matches!(c, TcpOutcome::Refused(_)), "{c:?}");
-        assert!(c.host_up());
     }
 
     /// [localhost] TEST-NET-1 is never routed: the probe must time out or
@@ -218,7 +204,10 @@ mod tests {
     async fn tcp_timeout_is_bounded() {
         let start = Instant::now();
         let o = tcp_probe("192.0.2.1:22".parse().unwrap(), Duration::from_millis(300)).await;
-        assert!(!o.host_up());
+        assert!(
+            !matches!(o, TcpOutcome::Open(_) | TcpOutcome::Refused(_)),
+            "{o:?}"
+        );
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 

@@ -48,20 +48,6 @@ impl Action {
             Action::CheckGateway => "lablink status".into(),
         }
     }
-
-    /// Button text.
-    pub fn label(self) -> &'static str {
-        match self {
-            Action::SshSetup => "SSH Setup",
-            Action::Trust => "Trust host key...",
-            Action::TrustReplace => "Review changed key...",
-            Action::Discover => "Discover",
-            Action::EnableMonitoring => "Enable monitoring",
-            Action::EditSettings => "Edit settings",
-            Action::CheckGateway => "Show gateway",
-            Action::SwitchSite => "Switch to this site",
-        }
-    }
 }
 
 /// An actionable explanation of one device's state.

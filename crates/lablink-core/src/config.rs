@@ -497,13 +497,6 @@ impl Availability {
     pub fn is_always(&self) -> bool {
         *self == Availability::Always
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Availability::Always => "always",
-            Availability::OnDemand => "on_demand",
-        }
-    }
 }
 
 /// A user-defined service check: a command run on the device over SSH

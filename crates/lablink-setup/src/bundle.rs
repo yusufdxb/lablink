@@ -573,7 +573,6 @@ pub struct Collected {
     pub doctor: Option<String>,
     pub service: String,
     pub service_state: String,
-    pub journal: String,
     /// Identifying facts about this machine and user, for redaction.
     pub user: Option<String>,
     pub hostname: Option<String>,
@@ -596,7 +595,6 @@ impl Collected {
             doctor: None,
             service: String::new(),
             service_state: String::new(),
-            journal: String::new(),
             user: None,
             hostname: None,
             home: None,
@@ -960,19 +958,6 @@ pub fn collect(opts: &BundleOptions) -> Collected {
             ],
         ),
         service_state: svc.describe(),
-        journal: run(
-            "journalctl",
-            &[
-                "--user",
-                "-u",
-                service::UNIT_NAME,
-                "-n",
-                "400",
-                "--no-pager",
-                "-o",
-                "short-iso",
-            ],
-        ),
         user: std::env::var("USER")
             .ok()
             .or_else(|| std::env::var("LOGNAME").ok()),
@@ -1123,13 +1108,11 @@ mod tests {
         .unwrap()];
         c.doctor =
             Some("{\"checks\":[{\"status\":\"failed\",\"detail\":\"RemoteDoctorSecret\"}]}".into());
-        c.journal = "RemoteJournalSecret".into();
         let all = assemble(&c).into_iter().map(|(_, t)| t).collect::<String>();
         for secret in [
             "S3cretValue123",
             "RemoteSecretInReasons",
             "RemoteDoctorSecret",
-            "RemoteJournalSecret",
             "RemoteErrorSecret",
             "RemoteEventSecret",
         ] {
@@ -1215,11 +1198,6 @@ ghp_0123456789abcdefghijklmnopqrstuvwxyz0 /home/bob/cyclonedds.xml\n\
         c.user = Some("dave".into());
         c.hostname = Some("daves-laptop".into());
         c.home = Some("/home/dave".into());
-        c.journal = "2026-10-09T10:00:00 daves-laptop lablinkd[42]: rover-7: located at 10.77.0.42 (matched by fingerprint via keyscan)\n\
-2026-10-09T10:00:01 daves-laptop lablinkd[42]: SSH fingerprint verified at 10.77.0.42 (SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU)\n\
-learned MAC 02:aa:bb:cc:dd:42; bench-pc at fd12:3456:789a::5; site 'Alpha Robotics Lab' is ACTIVE; \"Alpha Guest WiFi\" on wlan0\n\
-ssh: carol@rover7-host.local: Permission denied; /home/dave/.ssh/id_ed25519 and /home/carol/ws\n\
-ssh: erin@10.77.0.42: Permission denied (publickey)\n".into();
         c.doctor = Some("{\"detail\": \"GPU OK on rover-7 (Rover Seven), user carol, /home/carol/ws, 10.77.0.42\"}".into());
         c
     }

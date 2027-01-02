@@ -253,10 +253,6 @@ impl Device {
         }
     }
 
-    pub fn name(&self) -> &str {
-        &self.cfg.name
-    }
-
     /// The device's confirmed address in its tailnet.
     pub fn remote_ip(&self) -> Option<IpAddr> {
         self.remote.as_ref()?.as_ref().ok().copied()
@@ -503,7 +499,6 @@ impl Device {
 /// What a monitor should probe next for one device.
 #[derive(Debug, Clone)]
 pub struct CheckPlan {
-    pub name: String,
     /// Gateway to check through (device not directly reachable from here).
     pub via: Option<String>,
     pub candidates: Vec<IpAddr>,
