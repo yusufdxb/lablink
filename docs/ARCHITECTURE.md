@@ -39,6 +39,23 @@ Dependency rule: clients depend on `lablink-core` (and `lablink-ssh` to launch
 OpenSSH); only `lablink-daemon` depends on `lablink-discovery`. The GUI cannot
 probe the network because it does not link the code that does.
 
+### Why these crates
+
+The GUI links neither discovery nor SQLite, the daemon does not link
+`lablink-setup`, and `lablink-core` cannot call the code that runs `ssh` (that
+would be a dependency cycle).
+
+Merging to 8, 5 and 3 crates was measured on 2027-01-02. Debug rebuilds after an
+edit in merged code got slower: 12 to 32 % with 8 crates (SSH, device checks,
+platform code), 75 to 124 % with 5 (setup), 39 to 165 % with 3 (ROS, setup).
+Clean builds were not faster and the programs at most 3 % smaller.
+
+One executable for `lablink` and `lablinkd` makes the unpacked Linux package 8 %
+smaller but `lablink status` 11 to 15 % slower, puts the probing code and SQLite
+in the CLI, and makes the two programs 45 % larger on macOS, where each is signed
+separately. If it is ever done, `lablinkd` must be a hard link: with a symbolic
+link, `lablink install-service` can write a service that starts the CLI.
+
 ### Why these choices
 
 - **Tokio current-thread runtime.** The daemon is I/O bound with a handful of
