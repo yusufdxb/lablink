@@ -1112,20 +1112,8 @@ pub fn not_located_detail(monitoring: bool, reasons: &[String]) -> String {
     }
 }
 
-/// Load the `checks:` map the way the CLI does. A missing file is fine unless
-/// the path was given explicitly.
-pub fn load_checks(
-    path: &std::path::Path,
-    explicit: bool,
-) -> Result<BTreeMap<String, Vec<CheckSpec>>, String> {
-    match lablink_core::Config::load(path) {
-        Ok(c) => Ok(c.checks_by_id()),
-        Err(lablink_core::config::ConfigError::Io { .. }) if !explicit => Ok(BTreeMap::new()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-/// Like [`load_checks`], plus the configured availability by device id.
+/// The `checks:` map and the configured availability, by device id. A missing
+/// file is fine unless the path was given explicitly.
 #[allow(clippy::type_complexity)]
 pub fn load_config_maps(
     path: &std::path::Path,
@@ -1430,8 +1418,8 @@ mod tests {
         assert_eq!(not_located_detail(true, &[]), "not located");
         assert_eq!(not_located_detail(false, &r), "monitoring disabled");
         let missing = std::path::Path::new("/nonexistent/lablink/config.yaml");
-        assert!(load_checks(missing, false).unwrap().is_empty());
-        assert!(load_checks(missing, true).is_err());
+        assert!(load_config_maps(missing, false).unwrap().0.is_empty());
+        assert!(load_config_maps(missing, true).is_err());
     }
 
     #[test]

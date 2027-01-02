@@ -615,10 +615,6 @@ pub fn control(action: &str) -> Result<(), String> {
     }
 }
 
-pub fn systemd_available() -> bool {
-    current().is_ok()
-}
-
 pub fn status() -> ServiceStatus {
     let unknown = || "unknown".to_string();
     let Ok(p) = current() else {

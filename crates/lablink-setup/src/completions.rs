@@ -46,12 +46,3 @@ pub fn install() -> Result<Installed, String> {
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(Installed::User(path))
 }
-
-/// Whether completion is installed (per user or system-wide).
-pub fn installed() -> Option<PathBuf> {
-    let system = PathBuf::from(SYSTEM_SCRIPT);
-    if system.is_file() {
-        return Some(system);
-    }
-    user_script_path().ok().filter(|p| p.is_file())
-}

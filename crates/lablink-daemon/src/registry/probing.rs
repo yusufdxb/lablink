@@ -70,7 +70,6 @@ impl Registry {
             (candidates, hostnames_to_resolve)
         };
         Some(CheckPlan {
-            name: name.to_string(),
             via,
             candidates,
             hostnames_to_resolve,

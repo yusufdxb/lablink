@@ -69,11 +69,10 @@ mod views;
 mod security_tests;
 
 pub use device::{
-    AddressRecord, CheckPlan, Device, DeviceRecord, DiscoveredRecord, FollowUp, Overrides,
-    PinnedKey, ProbeReport, ServiceSlot, UserKnown,
+    AddressRecord, CheckPlan, Device, DeviceRecord, DiscoveredRecord, FollowUp, PinnedKey,
+    ProbeReport, UserKnown,
 };
 pub use discovery::usable_address;
-pub use lifecycle::validate_changes;
 pub use trust::host_key_alias;
 
 use device::{MAX_LOCAL_CANDIDATES, RELEASED_RECHECK_MS};

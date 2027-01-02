@@ -15,8 +15,6 @@ pub const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 pub enum OutputMode {
     /// Capture both streams into memory.
     Capture,
-    /// Inherit the parent's streams (live output for humans).
-    Inherit,
     /// Live stdin/stdout/stderr, retaining stderr for failure advice.
     InheritAndCaptureStderr,
     /// Capture stdout and stderr, but pass the parent's stdin through
@@ -215,11 +213,6 @@ fn run_inner(
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-        }
-        OutputMode::Inherit => {
-            cmd.stdin(Stdio::inherit())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit());
         }
         OutputMode::InheritAndCaptureStderr => {
             cmd.stdin(Stdio::inherit())

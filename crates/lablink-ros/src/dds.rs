@@ -23,17 +23,6 @@ pub struct IfaceSel {
     pub auto: bool,
 }
 
-impl IfaceSel {
-    pub fn describe(&self) -> String {
-        match (&self.name, &self.address, self.auto) {
-            (_, _, true) => "auto".into(),
-            (Some(n), _, _) => n.clone(),
-            (None, Some(a), _) => a.clone(),
-            _ => "?".into(),
-        }
-    }
-}
-
 /// The receive buffer a Cyclone DDS configuration asks for, in bytes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Buffer {
@@ -450,7 +439,6 @@ mod tests {
             "x",
         );
         assert!(c.interfaces[0].auto);
-        assert_eq!(c.interfaces[0].describe(), "auto");
         assert!(parse_cyclone("hello", "x").problem.is_some());
     }
 
