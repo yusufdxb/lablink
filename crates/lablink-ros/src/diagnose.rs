@@ -769,13 +769,19 @@ fn lists_peer(f: &Facts, managed: Option<&EnvSpec>) -> bool {
             .any(|p| same_host(p, &f.robot))
 }
 
+/// Add those that say something new.
+pub fn add_new(causes: &mut Vec<Cause>, more: impl IntoIterator<Item = Cause>) {
+    for c in more {
+        if !causes.iter().any(|x| x.summary == c.summary) {
+            causes.push(c);
+        }
+    }
+}
+
 fn same_host(peer: &str, other: &Inspection) -> bool {
     let host = peer.split(':').next().unwrap_or(peer);
     let h = &other.host.hostname;
-    other
-        .addresses
-        .iter()
-        .any(|a| a.net.addr().to_string() == host)
+    holds(other, host)
         || (!h.is_empty()
             && (host.eq_ignore_ascii_case(h) || host.eq_ignore_ascii_case(&format!("{h}.local"))))
 }
@@ -995,11 +1001,7 @@ fn interfaces(f: &Facts, c: &Conf, out: &mut Causes) {
                 },
             }
         } else if let Some(a) = &sel.address {
-            let held = c
-                .ins
-                .addresses
-                .iter()
-                .any(|x| x.net.addr().to_string() == *a);
+            let held = holds(c.ins, a);
             match wanted {
                 _ if a == "127.0.0.1" => {}
                 _ if !held => problems.push((
@@ -1379,24 +1381,13 @@ pub fn delivery_causes(
             c.finding = finding;
             return out.0;
         }
-        (true, false) => {
-            out.add(
-                Code::OneWayDelivery,
-                Side::Between,
-                true,
-                format!("test messages arrive here, but none reach {dev}"),
-            );
-            let c = out.0.last_mut().unwrap();
-            c.evidence = evidence;
-            c.finding = finding;
-        }
-        (false, true) => {
-            out.add(
-                Code::OneWayDelivery,
-                Side::Between,
-                true,
-                format!("test messages reach {dev}, but none arrive here"),
-            );
+        (here @ true, false) | (here @ false, true) => {
+            let summary = if here {
+                format!("test messages arrive here, but none reach {dev}")
+            } else {
+                format!("test messages reach {dev}, but none arrive here")
+            };
+            out.add(Code::OneWayDelivery, Side::Between, true, summary);
             let c = out.0.last_mut().unwrap();
             c.evidence = evidence;
             c.finding = finding;

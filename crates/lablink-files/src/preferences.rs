@@ -3,7 +3,7 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -48,34 +48,17 @@ impl Preferences {
             .map_err(|_| Error::Refused("Invalid Files preferences".into()))
     }
     pub fn save(&self, path: &Path) -> Result<()> {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let parent = path
             .parent()
             .ok_or_else(|| Error::Refused("Preferences need a parent directory".into()))?;
         // The state directory is shared with lablinkd, which refuses one
         // that is not private: never create it from the umask.
         lablink_core::paths::create_private_dir(parent)?;
-        let temporary = parent.join(format!(".files-preferences-{}", uuid::Uuid::new_v4()));
-        let result = (|| {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temporary)?;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            let data = serde_json::to_vec(self)
-                .map_err(|_| Error::Refused("Cannot serialize Files preferences".into()))?;
-            if data.len() > 1024 * 1024 {
-                return Err(Error::Refused("Files preferences exceed size limit".into()));
-            }
-            file.write_all(&data)?;
-            file.sync_all()?;
-            std::fs::rename(&temporary, path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(temporary);
+        let data = serde_json::to_vec(self)
+            .map_err(|_| Error::Refused("Cannot serialize Files preferences".into()))?;
+        if data.len() > 1024 * 1024 {
+            return Err(Error::Refused("Files preferences exceed size limit".into()));
         }
-        result
+        Ok(lablink_core::paths::write_private(path, &data)?)
     }
 }

@@ -4,6 +4,7 @@
 //! elements by local name and never evaluates anything. LabLink only reads
 //! these files; it never writes or "fixes" them.
 
+use lablink_doctor::script::strip_comments;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -97,20 +98,6 @@ impl DdsConfig {
 pub struct Elem {
     pub attrs: BTreeMap<String, String>,
     pub text: String,
-}
-
-fn strip_comments(xml: &str) -> String {
-    let mut out = String::with_capacity(xml.len());
-    let mut rest = xml;
-    while let Some(i) = rest.find("<!--") {
-        out.push_str(&rest[..i]);
-        match rest[i..].find("-->") {
-            Some(j) => rest = &rest[i + j + 3..],
-            None => return out,
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 fn parse_attrs(s: &str) -> BTreeMap<String, String> {

@@ -553,10 +553,7 @@ impl Engine<'_> {
                 all.retain(|c| c.code != Code::RosMissingHere);
             }
             if cfg!(target_os = "macos") && held_back(&f, &last) {
-                needs.push(Need {
-                    permission: None,
-                    what: "If macOS asks whether LabLink may find devices on local networks, choose Allow, then connect again. Until you answer, macOS holds back the ROS that LabLink starts. The setting is in System Settings, Privacy & Security, Local Network.".into(),
-                });
+                needs.push(Need::note("If macOS asks whether LabLink may find devices on local networks, choose Allow, then connect again. Until you answer, macOS holds back the ROS that LabLink starts. The setting is in System Settings, Privacy & Security, Local Network."));
             }
             needs.extend(advice(&all));
             // What the last attempt still ran into says more than what the
@@ -584,10 +581,7 @@ impl Engine<'_> {
             if !ways.dds {
                 lead = what.clone();
             }
-            needs.push(Need {
-                permission: None,
-                what,
-            });
+            needs.push(Need::note(what));
         }
         if mode.is_some_and(|m| !m.allows_relay()) && plan::relay_possible(&all, true) {
             lead = format!(
@@ -597,10 +591,7 @@ impl Engine<'_> {
         }
         if mode.is_some_and(|m| !m.allows_relay()) && plan::relay_possible(&all, true) && relay_runs
         {
-            needs.push(Need {
-                permission: None,
-                what: format!("Or carry topics through SSH, which works here: `lablink ros connect {} --mode relay --allow relay`. It is a relay, not DDS: topics, and only the services and actions you name with --call.", at.id),
-            });
+            needs.push(Need::note(format!("Or carry topics through SSH, which works here: `lablink ros connect {} --mode relay --allow relay`. It is a relay, not DDS: topics, and only the services and actions you name with --call.", at.id)));
         }
         if p.requested.limited {
             lead = format!(

@@ -559,6 +559,7 @@ pub struct DeliveryPlan<'a> {
     pub addresses: [Vec<Ipv4Addr>; 2],
 }
 
+#[derive(Clone, Copy)]
 pub enum HereEnv<'a> {
     Managed(&'a EnvSpec, &'a Path),
     AsIs(&'a QueryEnv),

@@ -108,11 +108,7 @@ impl Engine<'_> {
                     why: j.summary,
                     flow: d.as_ref().map(Delivery::flow),
                 });
-                for c in cs {
-                    if !causes.iter().any(|x| x.summary == c.summary) {
-                        causes.push(c);
-                    }
-                }
+                diagnose::add_new(&mut causes, cs);
                 seen.extend(d);
             }
         }
@@ -121,11 +117,7 @@ impl Engine<'_> {
             causes.iter_mut().for_each(|c| c.blocking = false);
         } else {
             for d in &seen {
-                for c in diagnose::locators(&f, d) {
-                    if !causes.iter().any(|x| x.summary == c.summary) {
-                        causes.push(c);
-                    }
-                }
+                diagnose::add_new(&mut causes, diagnose::locators(&f, d));
             }
         }
         causes.extend(diagnose::competing_interfaces(&f));
