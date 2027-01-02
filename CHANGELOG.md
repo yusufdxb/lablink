@@ -8,9 +8,10 @@ All notable changes are listed here. The format follows
 
 ### Security
 
-- zbus 5.19.3, which the desktop app links for screen readers on Linux, fixes
-  RUSTSEC-2026-0752. LabLink offers no D-Bus service, so it was not affected.
-  The exception for RUSTSEC-2026-0724 is gone: 5.19.1 and newer have that fix.
+- zbus 5.19.3 fixes RUSTSEC-2026-0752, a deadlock in programs that offer objects
+  on D-Bus. Only the desktop app links zbus, for screen readers on Linux; the
+  daemon and the command line do not. The exception for RUSTSEC-2026-0724 is
+  gone: 5.19.1 and newer have that fix.
 
 ## [0.5.0] - 2026-12-29
 

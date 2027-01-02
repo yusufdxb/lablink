@@ -1,6 +1,6 @@
 # Files security review
 
-This document describes the implemented controls and the remaining Files/SFTP limits. A passing exploit-reproduction test proves a boundary failure; it is not evidence that the attack is mitigated. The validation document maps conclusions to named tests.
+This document describes the implemented controls and the remaining Files/SFTP limits. A passing exploit-reproduction test proves a boundary failure; it is not evidence that the attack is mitigated. [TESTING.md](../TESTING.md#files-workspace) maps conclusions to named tests.
 
 ## Supported threat boundary
 
