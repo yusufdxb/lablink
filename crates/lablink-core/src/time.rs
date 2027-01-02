@@ -53,6 +53,14 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     u64::try_from(secs).ok().map(|s| s * 1000)
 }
 
+/// A round trip; `<1 ms` for less than that (e.g. through a gateway on a LAN).
+pub fn format_latency(ms: u64) -> String {
+    match ms {
+        0 => "<1 ms".into(),
+        _ => format!("{ms} ms"),
+    }
+}
+
 /// Human-readable age, e.g. `<1s`, `42s`, `4m`, `3h`, `2d`.
 pub fn format_age(age_ms: u64) -> String {
     let s = age_ms / 1000;
@@ -93,6 +101,12 @@ mod tests {
         ] {
             assert_eq!(parse_rfc3339_ms(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn latency_formatting() {
+        assert_eq!(format_latency(0), "<1 ms");
+        assert_eq!(format_latency(12), "12 ms");
     }
 
     #[test]

@@ -219,8 +219,9 @@ impl App {
                     kit::status_line(ui, i.level, view::plain(i.word));
                 });
             }
-            if d.latency_ms.is_some() {
-                kit::fact_text(ui, "Response time", view::latency_text(d.latency_ms));
+            if let Some(ms) = d.latency_ms {
+                let time = lablink_core::time::format_latency(ms);
+                kit::fact_text(ui, "Response time", time);
             }
             let seen = d
                 .last_seen_ms

@@ -545,11 +545,7 @@ pub fn cmd_copy_id(
     };
     let args = lablink_ssh::copy_id_args(&t, &pubkey)
         .map_err(|e| Fail::new(exit::REFUSED, "refused", e))?;
-    let who = t
-        .username
-        .as_deref()
-        .map(|u| format!("{u}@"))
-        .unwrap_or_default();
+    let who = crate::login(&t);
     eprintln!(
         "lablink: installing {} on {} ({who}{}, host key pinned by LabLink). You may be asked for the device password; LabLink never sees or stores it.",
         pubkey.display(),

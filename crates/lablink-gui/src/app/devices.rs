@@ -276,16 +276,7 @@ fn card(
     remote: bool,
 ) -> Option<CardAction> {
     let mut action = None;
-    let twice = all
-        .iter()
-        .filter(|o| view::display_name(o) == view::display_name(d))
-        .count()
-        > 1;
-    let name = if twice {
-        format!("{} ({})", view::display_name(d), d.site_name)
-    } else {
-        view::display_name(d).to_string()
-    };
+    let name = view::unique_name(d, all);
     let mut about = vec![view::hardware(d).to_string()];
     match (&d.ip, &d.via) {
         (Some(ip), Some(g)) => about.push(format!("{ip} through {g}")),

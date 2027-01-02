@@ -162,11 +162,7 @@ pub fn cmd_scp(
     let args = scp_args(&t, &flags.args(), &srcs, &dst[0].path)
         .map_err(|e| Fail::new(exit::REFUSED, "refused", format!("'{}': {e}", shown(&r))))?;
     if !flags.quiet {
-        let who = t
-            .username
-            .as_deref()
-            .map(|u| format!("{u}@"))
-            .unwrap_or_default();
+        let who = crate::login(&t);
         eprintln!(
             "lablink: scp {} {who}{}:{} (host key pinned by LabLink)",
             if upload { "->" } else { "<-" },

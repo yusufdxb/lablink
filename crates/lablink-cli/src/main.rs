@@ -1506,7 +1506,7 @@ fn run(cmd: Cmd, client: &Client) -> R {
                 // `enable --now` returns once the process is forked: only a
                 // ping shows that the daemon is serving.
                 let socket = lablink_core::paths::default_socket_path();
-                let mut watch = service::ExitWatch::new(None);
+                let mut watch = service::ExitWatch::default();
                 let ready = service::wait_ready(
                     &socket,
                     service::READY_TIMEOUT,
@@ -1715,6 +1715,13 @@ fn shown(r: &ResolveResult) -> String {
     }
 }
 
+/// `user@`, when LabLink names one.
+fn login(t: &Target) -> String {
+    t.username
+        .as_deref()
+        .map_or(String::new(), |u| format!("{u}@"))
+}
+
 fn describe_identity(r: &ResolveResult) -> &'static str {
     if r.host_key_alias.is_some() {
         "host key pinned by LabLink"
@@ -1740,11 +1747,7 @@ fn cmd_ssh(
     let mut args = build_args(&t, &Mode::Interactive, ssh_opts);
     push_remote_command(&mut args, extra);
     if !quiet {
-        let who = t
-            .username
-            .as_deref()
-            .map(|u| format!("{u}@"))
-            .unwrap_or_default();
+        let who = login(&t);
         eprintln!(
             "lablink: {} -> {who}{}:{} ({}){}",
             shown(&r),

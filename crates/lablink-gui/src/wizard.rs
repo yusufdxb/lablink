@@ -327,14 +327,26 @@ impl Wizard {
         ui.add_space(14.0);
     }
 
+    fn features(ui: &mut egui::Ui, list: &[(Icon, &str, &str)]) {
+        kit::card(ui, |ui| {
+            for (i, (icon, name, about)) in list.iter().enumerate() {
+                if i > 0 {
+                    kit::divider(ui);
+                }
+                kit::row_head(ui, *icon, name, about, |_| {});
+            }
+        });
+    }
+
     fn welcome(&mut self, ui: &mut egui::Ui) {
         Self::head(
             ui,
             "Welcome to LabLink",
             "Find your lab computers and robots, make sure each one is really yours, and connect by name, even when addresses change.",
         );
-        kit::card(ui, |ui| {
-            for (i, (icon, name, about)) in [
+        Self::features(
+            ui,
+            &[
                 (
                     Icon::Search,
                     "Find",
@@ -350,16 +362,8 @@ impl Wizard {
                     "Connect",
                     "Terminal, files and ROS, one click away.",
                 ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if i > 0 {
-                    kit::divider(ui);
-                }
-                kit::row_head(ui, icon, name, about, |_| {});
-            }
-        });
+            ],
+        );
         ui.add_space(16.0);
         if ui.add(kit::primary("Get started").full()).clicked() {
             self.page = Page::Find;
@@ -804,8 +808,9 @@ impl Wizard {
             "Ways to connect",
             "Everything goes through the identity you verified.",
         );
-        kit::card(ui, |ui| {
-            for (i, (icon, name, about)) in [
+        Self::features(
+            ui,
+            &[
                 (
                     Icon::Terminal,
                     "Terminal",
@@ -822,16 +827,8 @@ impl Wizard {
                     "Health",
                     "Disk, temperature and GPU at a glance.",
                 ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if i > 0 {
-                    kit::divider(ui);
-                }
-                kit::row_head(ui, icon, name, about, |_| {});
-            }
-        });
+            ],
+        );
         kit::disclosure(
             ui,
             "wizard-ros",

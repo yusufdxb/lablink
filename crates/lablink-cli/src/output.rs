@@ -3,7 +3,7 @@
 
 use lablink_core::model::*;
 use lablink_core::site::{SiteState, SiteStatus, SitesReport};
-use lablink_core::time::format_age;
+use lablink_core::time::{format_age, format_latency};
 use std::io::IsTerminal;
 
 pub fn use_color() -> bool {
@@ -143,7 +143,7 @@ pub fn status_table(devices: &[DeviceStatus]) -> String {
                     identity_word(d.identity).into()
                 },
                 d.latency_ms
-                    .map(output_latency)
+                    .map(format_latency)
                     .unwrap_or_else(|| "--".into()),
                 d.last_seen_ms
                     .map(format_age)
@@ -223,7 +223,7 @@ pub fn device_detail(d: &DeviceDetail) -> String {
     kv(
         "latency",
         s.latency_ms
-            .map(output_latency)
+            .map(format_latency)
             .unwrap_or_else(|| "--".into()),
     );
     kv(
@@ -399,15 +399,6 @@ pub fn discovered_table(hosts: &[DiscoveredHost]) -> String {
         ],
         &rows,
     )
-}
-
-/// `<1 ms` for sub-millisecond round trips (e.g. through a gateway on a LAN).
-fn output_latency(ms: u64) -> String {
-    if ms == 0 {
-        "<1 ms".into()
-    } else {
-        format!("{ms} ms")
-    }
 }
 
 fn site_word(s: &SiteStatus) -> String {

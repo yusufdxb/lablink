@@ -188,9 +188,7 @@ pub fn run(opts: &InitOptions) -> Vec<Step> {
 
     // 2. Service.
     let mut service_ok = false;
-    let mut service_before = None;
     if opts.service {
-        service_before = service::unit_state();
         let was_active = service::status().is_active();
         match service::install(true) {
             Ok(log) => {
@@ -237,7 +235,7 @@ pub fn run(opts: &InitOptions) -> Vec<Step> {
     // answers a ping; one that exits during startup is reported with its
     // last message as soon as systemd sees it go.
     let checked = if service_ok {
-        let mut watch = service::ExitWatch::new(service_before.as_ref());
+        let mut watch = service::ExitWatch::default();
         service::wait_ready(
             &opts.socket,
             service::READY_TIMEOUT,
