@@ -30,10 +30,26 @@ print(os.path.join(os.path.dirname(p["manifest_path"]),"fonts"))')
 } > "$out"
 # Upstream license files can contain CRLF and trailing spaces. Normalize only
 # whitespace so generated notices remain reproducible and pass diff checks.
+# cargo-about prints a text again for every difference in its indentation or
+# line breaks: print each once, with all crates that use it. Texts with any
+# other difference, such as the copyright line, stay separate.
 python3 - "$out" <<'PY_NORMALIZE'
+import re
 import sys
 from pathlib import Path
 path = Path(sys.argv[1])
-path.write_text("\n".join(line.rstrip() for line in path.read_text().splitlines()) + "\n")
+text = "\n".join(line.rstrip() for line in path.read_text().splitlines()) + "\n"
+section = re.compile(r"^## ([^\n]+)\n\nUsed by:\n((?:- [^\n]+\n)+)\n```text\n(.*?)\n```\n\n?", re.S | re.M)
+merged = {}
+for name, crates, body in section.findall(text):
+    entry = merged.setdefault((name, " ".join(body.split())), [[], body])
+    entry[0] += crates.splitlines()
+first = section.search(text).start()
+rest = section.sub("", text[first:])
+out = "".join(
+    f"## {name}\n\nUsed by:\n" + "\n".join(sorted(crates)) + f"\n\n```text\n{body}\n```\n\n"
+    for (name, _), (crates, body) in merged.items()
+)
+path.write_text(text[:first] + out + rest.lstrip("\n"))
 PY_NORMALIZE
 echo "wrote $out ($(wc -l < "$out") lines)"
