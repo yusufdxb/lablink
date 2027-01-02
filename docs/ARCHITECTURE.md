@@ -24,20 +24,32 @@ open items are listed at the end.
 
 | Crate | Kind | Responsibility | Notable dependencies |
 |---|---|---|---|
-| `lablink-core` | lib | Config parsing and validation (sites, migration of the single-site layout), CIDR allowlist and scan limits, health state machines, identity classification, site detection (`site`), status/color model, IPC protocol, blocking IPC client, exit codes. Pure and synchronous. | serde, yaml_serde, ipnet |
-| `lablink-platform` | lib | Platform-specific, read-only site signals: default gateways (`/proc/net/route`), ARP lookups, Wi-Fi SSID (`SIOCGIWESSID`). See [PORTABILITY.md](PORTABILITY.md). | libc |
-| `lablink-ssh` | lib | Builds OpenSSH argument vectors, runs `ssh`/`ssh-keyscan`/`ssh-keygen` with timeouts and process-group kill, parses keys, computes `SHA256:` fingerprints, writes the pinned known_hosts file, classifies ssh failures. Synchronous. | sha2, base64, libc |
+| `lablink-core` | lib | Config parsing and validation (sites, migration of the single-site layout), CIDR allowlist and scan limits, health state machines, identity classification, site detection (`site`), status/color model, IPC protocol, blocking IPC client, exit codes. Synchronous. Also the modules below. | serde, yaml_serde, ipnet, sha2, base64, libc |
+| `lablink-core::platform` | module | Platform-specific, read-only site signals: default gateways (`/proc/net/route`), ARP lookups, Wi-Fi SSID (`SIOCGIWESSID`). See [PORTABILITY.md](PORTABILITY.md). | |
+| `lablink-core::ssh` | module | Builds OpenSSH argument vectors, runs `ssh`/`ssh-keyscan`/`ssh-keygen` with timeouts and process-group kill, parses keys, computes `SHA256:` fingerprints, writes the pinned known_hosts file, classifies ssh failures. Synchronous. | |
+| `lablink-core::doctor` | module | Read-only health checks: plans checks per device (config `checks:`, else the device profile), runs one batch SSH session per device through the same resolve and pinned-identity path as `exec`, renders human and JSON reports. | |
 | `lablink-discovery` | lib | rtnetlink dump and event monitor (links, addresses, neighbor table), unprivileged ICMP echo, TCP connect probe, bounded-concurrency sweep runner, mDNS browse and `.local` resolution. | tokio, socket2, mdns-sd |
 | `lablink-daemon` | lib + `lablinkd` | Registry, per-device monitors, discovery coordinator, persistence, IPC server, metrics, service-check extension point, test harness (`testing`). | rusqlite (bundled SQLite), tokio, tracing |
-| `lablink-doctor` | lib | Read-only health checks: plans checks per device (config `checks:`, else the device profile), runs one batch SSH session per device through the same resolve and pinned-identity path as `exec`, renders human and JSON reports. | lablink-ssh |
 | `lablink-setup` | lib | Actions shared by the CLI and GUI that are not daemon requests: first-run `init`, site creation, systemd user-service control, completion install, local network detection (`getifaddrs`, read-only), validated atomic config writes with backups, export/import, redacted support bundles. No probing. | libc, tempfile |
-| `lablink-ros` | lib | ROS Connect: inspection scripts, network and delivery probes, diagnosis, planning, the transactional repair engine and connection profiles. Used by the CLI, the app and the daemon; needs no ROS. See [ROS Connect](#ros-connect). | lablink-doctor, lablink-ssh |
+| `lablink-ros` | lib | ROS Connect: inspection scripts, network and delivery probes, diagnosis, planning, the transactional repair engine and connection profiles. Used by the CLI, the app and the daemon; needs no ROS. See [ROS Connect](#ros-connect). | sha2, ipnet |
 | `lablink-cli` | `lablink` | Client commands, prompts, human and JSON output, `ssh`/`exec`/`scp`/`copy-id` via OpenSSH. No async runtime. | clap |
 | `lablink-gui` | `lablink-gui` | Native egui client of the daemon API and `lablink-setup`: setup wizard, site selector and views, device lifecycle, Health, Sites and Settings tabs. No networking logic of its own. | eframe |
 
-Dependency rule: clients depend on `lablink-core` (and `lablink-ssh` to launch
-OpenSSH); only `lablink-daemon` depends on `lablink-discovery`. The GUI cannot
-probe the network because it does not link the code that does.
+Dependency rule: code that all three programs link is in `lablink-core`. A
+separate crate is for code that at least one program must not contain, or for
+a large part that compiles beside the others:
+
+| Crate | `lablink` | `lablinkd` | `lablink-gui` |
+|---|---|---|---|
+| `lablink-core`, `lablink-ros` | yes | yes | yes |
+| `lablink-setup` (changes settings and services) | yes | no | yes |
+| `lablink-discovery` (probes the network) | no | yes | no |
+| `lablink-files` (SFTP) | no | no | yes |
+
+Only `lablink-daemon` depends on `lablink-discovery`. The GUI cannot probe the
+network because it does not link the code that does. These are crates and not
+Cargo features because a build of several packages, such as the one in
+`scripts/package.sh`, turns a feature on for all of them.
 
 ### Why these choices
 

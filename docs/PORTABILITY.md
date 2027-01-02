@@ -11,7 +11,7 @@ between the generic core and the platform layer, and what differs on macOS.
 CI (`macos` job, Apple silicon) builds the whole workspace and runs its tests.
 macOS has its own code for the private-path check (`core/paths.rs`, ACLs),
 atomic no-replace renames (`files/fs.rs`, `renameatx_np`), the network
-(`lablink-platform`, `lablink-discovery`), the service (`setup/launchd.rs`),
+(`lablink-core::platform`, `lablink-discovery`), the service (`setup/launchd.rs`),
 the app's menus, terminals and panels (`gui/app/mac.rs`, `gui/term.rs`) and ROS
 (`ros/mac.rs`, `ros/managed.rs`, [MACOS_ROS.md](MACOS_ROS.md)). The security
 model is the same as on Linux: it lives in the generic code.
@@ -72,8 +72,8 @@ a test there does not show it.
 | `lablink-core::identity`, `health`, `model`, `explain` | identity matching, hysteresis, the device model, explanations |
 | `lablink-core::net` | the network allowlist and scan limits |
 | `lablink-core::protocol`, `client` | the IPC protocol (JSON lines) and the client (Unix domain sockets; the peer check uses `SO_PEERCRED` on Linux and `getpeereid` elsewhere) |
-| `lablink-ssh` | OpenSSH argument construction, `known_hosts` handling, fingerprints, running `ssh` with timeouts |
-| `lablink-doctor` | read-only check scripts (POSIX `sh` on the remote device) and their evaluation |
+| `lablink-core::ssh` | OpenSSH argument construction, `known_hosts` handling, fingerprints, running `ssh` with timeouts |
+| `lablink-core::doctor` | read-only check scripts (POSIX `sh` on the remote device) and their evaluation |
 | `lablink-daemon` (registry, monitors, discovery stages, store, IPC server) | the daemon's logic, behind the `Prober` trait, which isolates every network operation |
 
 The security model (host-key pinning, explicit trust, scan permission,
@@ -85,9 +85,9 @@ part.
 | Concern | Where | Linux implementation | What another OS needs (macOS has it) |
 |---|---|---|---|
 | Interfaces, addresses, neighbor table, change events | `lablink-discovery::netlink` | rtnetlink dumps and multicast monitor | done for macOS in `lablink-discovery::macos`: `getifaddrs`, `PF_ROUTE`, `sysctl` |
-| Default gateways | `lablink-platform::default_routes` | `/proc/net/route` | done for macOS in `lablink-platform::macos` (`NET_RT_FLAGS`) |
-| Gateway and neighbor MACs | `lablink-platform::arp_mac`, netlink neighbors | `/proc/net/arp`, rtnetlink | done for macOS, same table |
-| Wi-Fi SSID (a site hint) | `lablink-platform::ssid` | `SIOCGIWESSID` (cfg80211 wireless extensions) | not on macOS: needs the Location permission |
+| Default gateways | `lablink-core::platform::default_routes` | `/proc/net/route` | done for macOS in `lablink-core::platform::macos` (`NET_RT_FLAGS`) |
+| Gateway and neighbor MACs | `lablink-core::platform::arp_mac`, netlink neighbors | `/proc/net/arp`, rtnetlink | done for macOS, same table |
+| Wi-Fi SSID (a site hint) | `lablink-core::platform::ssid` | `SIOCGIWESSID` (cfg80211 wireless extensions) | not on macOS: needs the Location permission |
 | Unprivileged ICMP | `lablink-discovery::probe` | `SOCK_DGRAM`/`IPPROTO_ICMP` (`net.ipv4.ping_group_range`) | done for macOS, which leaves the checksum and the IP header to the program |
 | Recovery after sleep | `lablink-daemon::daemon` (macOS only) | timers | done for macOS: compares the clocks that do and do not count sleep |
 | The `tailscale` command | `lablink-daemon::tailscale_cli` | `PATH` | done for macOS: the Tailscale app, by its code signature |
@@ -99,7 +99,7 @@ part.
 | Packaging | `scripts/package.sh`, `packaging/` | `.deb`, tarball, desktop entry | app bundle / Homebrew formula |
 
 The daemon's `Prober` trait (`crates/lablink-daemon/src/probe.rs`) is the
-seam: the real implementation calls the platform crates; the tests use a
+seam: the real implementation calls the platform code; the tests use a
 simulated network, which is why the whole daemon is tested without root or
 a real network.
 

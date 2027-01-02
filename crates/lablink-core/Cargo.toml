@@ -1,6 +1,6 @@
 [package]
 name = "lablink-core"
-description = "LabLink core: configuration, device model, identity, health state machines, IPC protocol"
+description = "LabLink core: configuration, device model, identity, health state machines, IPC protocol, OpenSSH, device checks"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

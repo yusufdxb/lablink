@@ -1,5 +1,5 @@
 //! Health page: `lablink doctor` for people. Results come from the shared
-//! `lablink_core::doctor` crate (the same read-only checks as the CLI); this module
+//! `lablink_core::doctor` (the same read-only checks as the CLI); this module
 //! only lays them out, next to the daemon's live colors.
 
 use crate::flow;

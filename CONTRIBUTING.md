@@ -75,7 +75,7 @@ of the commit, so artifacts always match one commit.
 - Say what was run and what was not. A simulated robot is not a robot.
 - Public JSON and the exit codes are a contract: add fields and enum
   variants at the end, never rename or renumber.
-- Platform-specific code belongs in `lablink-platform`, `lablink-discovery`
+- Platform-specific code belongs in `lablink-core::platform`, `lablink-discovery`
   or `lablink-setup` (see [docs/PORTABILITY.md](docs/PORTABILITY.md)).
 
 ## Pull requests

@@ -1,10 +1,12 @@
 //! LabLink core.
 //!
-//! Pure, synchronous building blocks shared by the daemon, the CLI and the GUI:
+//! Synchronous building blocks that the daemon, the CLI and the GUI all link:
 //! configuration parsing and validation, the network allowlist, device health
 //! state machines, identity matching, the IPC protocol and a blocking IPC client.
-//! Nothing in this crate touches the network except [`client`], which only talks
-//! to the local daemon over a Unix domain socket.
+//! Most of it is pure. [`client`] talks to the local daemon over a Unix domain
+//! socket, [`ssh`] runs the system OpenSSH, [`doctor`] runs its checks through
+//! it, and [`platform`] reads this computer's network state. Code that only
+//! some of the programs need stays in crates of its own (docs/ARCHITECTURE.md).
 
 pub mod checks;
 pub mod client;
