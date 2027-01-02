@@ -469,16 +469,7 @@ impl RosPanel {
                 .width(170.0)
                 .show_ui(ui, |ui| {
                     for d in choices {
-                        let twice = choices
-                            .iter()
-                            .filter(|o| view::display_name(o) == view::display_name(d))
-                            .count()
-                            > 1;
-                        let name = if twice {
-                            format!("{} ({})", view::display_name(d), d.site_name)
-                        } else {
-                            view::display_name(d).to_string()
-                        };
+                        let name = view::unique_name(d, choices.iter().copied());
                         ui.selectable_value(&mut self.device, Some(d.id.clone()), name);
                     }
                 }),
@@ -1104,6 +1095,17 @@ impl RosPanel {
         }
         let stored = self.profiles.get(id).and_then(|p| p.mode);
         let had = self.profiles.get(id).is_some_and(|p| p.requested.limited);
+        let names = |ui: &mut egui::Ui, text: &mut String, hint: &str, name: &str| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .hint_text(hint)
+                    .desired_rows(2)
+                    .margin(egui::Margin::symmetric(12, 9))
+                    .desired_width(f32::INFINITY)
+                    .font(egui::TextStyle::Monospace),
+            )
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
+        };
         if let Some(mut f) = self.forwarding.take() {
             let mut close = false;
             let mut set: Option<Vec<String>> = None;
@@ -1114,33 +1116,18 @@ impl RosPanel {
                     "Name what the relay may carry from this computer to the robot. Everything else stays blocked.",
                 );
                 kit::small(ui, "Topics");
-                ui.add(
-                    egui::TextEdit::multiline(&mut f.text)
-                        .hint_text("/goal_pose")
-                        .desired_rows(2)
-                        .margin(egui::Margin::symmetric(12, 9))
-                        .desired_width(f32::INFINITY)
-                        .font(egui::TextStyle::Monospace),
-                )
-                .widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Topics to the robot")
-                });
+                names(ui, &mut f.text, "/goal_pose", "Topics to the robot");
                 ui.add_space(6.0);
                 kit::small(
                     ui,
                     "Services, actions, and nodes whose parameters may be used",
                 );
-                ui.add(
-                    egui::TextEdit::multiline(&mut f.calls)
-                        .hint_text("/navigate_to_pose")
-                        .desired_rows(2)
-                        .margin(egui::Margin::symmetric(12, 9))
-                        .desired_width(f32::INFINITY)
-                        .font(egui::TextStyle::Monospace),
-                )
-                .widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Services and actions")
-                });
+                names(
+                    ui,
+                    &mut f.calls,
+                    "/navigate_to_pose",
+                    "Services and actions",
+                );
                 ui.add_space(4.0);
                 kit::notice(
                     ui,

@@ -496,12 +496,6 @@ pub struct ExitWatch {
 }
 
 impl ExitWatch {
-    /// Begin watching; `before` is the unit state before the start, if
-    /// known. Only what happens after the start is judged.
-    pub fn new(_before: Option<&UnitState>) -> Self {
-        Self { pid: None }
-    }
-
     /// Why the start failed, if `now` shows it did.
     pub fn failed(&mut self, now: &UnitState) -> Option<String> {
         let status = now
@@ -669,10 +663,9 @@ pub const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10
 /// `socket`. A daemon that exits during startup is reported with its last
 /// message as soon as systemd sees it go.
 pub fn run_verified(action: &str, socket: &Path) -> Result<String, String> {
-    let before = unit_state();
     #[cfg(not(target_os = "macos"))]
     if matches!(action, "install" | "start" | "restart")
-        && before.as_ref().is_some_and(|b| b.active == "failed")
+        && unit_state().is_some_and(|b| b.active == "failed")
     {
         // A crash loop can leave the unit failed (start limit hit), and a
         // failed unit refuses to start: once the cause is fixed, Start must
@@ -704,7 +697,7 @@ pub fn run_verified(action: &str, socket: &Path) -> Result<String, String> {
             return Ok(format!("service: {other} done"));
         }
     };
-    let mut watch = ExitWatch::new(before.as_ref());
+    let mut watch = ExitWatch::default();
     let ready = wait_ready(
         socket,
         READY_TIMEOUT,
@@ -766,9 +759,8 @@ mod tests {
     /// forked: a daemon that then exits must not read as started.
     #[test]
     fn a_daemon_that_exits_after_start_is_a_failed_start() {
-        let before = st("inactive", "dead", 3, 0, 0);
         // Running and not answering yet: keep waiting.
-        let mut w = super::ExitWatch::new(Some(&before));
+        let mut w = super::ExitWatch::default();
         assert_eq!(w.failed(&st("active", "running", 3, 100, 0)), None);
         assert_eq!(w.failed(&st("active", "running", 3, 100, 0)), None);
         // Between a crash and the next restart.
@@ -780,7 +772,7 @@ mod tests {
             "{why}"
         );
         // A restart already happened between two looks.
-        let mut w = super::ExitWatch::new(Some(&before));
+        let mut w = super::ExitWatch::default();
         assert_eq!(w.failed(&st("active", "running", 3, 100, 0)), None);
         assert!(w
             .failed(&st("active", "running", 3, 200, 1))
@@ -788,25 +780,24 @@ mod tests {
             .contains("pid 100 -> 200"));
         // `systemctl start` of a unit waiting in auto-restart: one more
         // restart, a healthy new daemon. Not a failure.
-        let looping = st("activating", "auto-restart", 4, 0, 1);
-        let mut w = super::ExitWatch::new(Some(&looping));
+        let mut w = super::ExitWatch::default();
         assert_eq!(w.failed(&st("active", "running", 5, 300, 0)), None);
         assert_eq!(w.failed(&st("active", "running", 5, 300, 0)), None);
         // A manual restart resets the counter: still judged by PID.
-        let mut w = super::ExitWatch::new(Some(&st("active", "running", 9, 50, 0)));
+        let mut w = super::ExitWatch::default();
         assert_eq!(w.failed(&st("active", "running", 0, 60, 0)), None);
         assert!(w.failed(&st("active", "running", 0, 61, 1)).is_some());
-        let mut w = super::ExitWatch::new(None);
+        let mut w = super::ExitWatch::default();
         assert!(w
             .failed(&st("failed", "failed", 0, 0, 2))
             .unwrap()
             .contains("failed"));
-        let mut w = super::ExitWatch::new(None);
+        let mut w = super::ExitWatch::default();
         assert!(w
             .failed(&st("inactive", "dead", 0, 0, 0))
             .unwrap()
             .contains("stopped"));
-        let mut w = super::ExitWatch::new(None);
+        let mut w = super::ExitWatch::default();
         assert_eq!(w.failed(&st("activating", "start", 0, 0, 0)), None);
     }
 

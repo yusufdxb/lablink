@@ -12,11 +12,11 @@ pub mod script;
 use lablink_core::checks::CheckSpec;
 use lablink_core::client::{Client, ClientError};
 pub use lablink_core::config::Availability;
-use lablink_core::exit;
 use lablink_core::model::{
     Color, DeviceStatus, PortState, ResolveResult, StatusReport, SCHEMA_VERSION,
 };
 use lablink_core::protocol::{ErrorCode, Request};
+use lablink_core::{exit, printable};
 use lablink_ssh::{
     build_args, classify_ssh_failure, run_captured, shell_quote, Mode, OutputMode, Target,
 };
@@ -720,6 +720,19 @@ fn check_device(
         .as_ref()
         .map(|g| lablink_core::config::device_id(&site, g));
     let lookup = |n: &str| find_in_site(status, &site, n).and_then(|d| d.ip.clone());
+    let report = |(color, checks)| DeviceReport {
+        name: name.clone(),
+        id: id.to_string(),
+        site: site.clone(),
+        away,
+        color,
+        availability,
+        expected_off: false,
+        ip: own_ip.clone(),
+        via: via.clone(),
+        checks,
+        duration_ms: started.elapsed().as_millis() as u64,
+    };
     let mut items = plan(
         specs,
         ssh_enabled,
@@ -738,23 +751,8 @@ fn check_device(
                     "needs SSH; this device is network-only".into(),
                 ));
             }
-            let (color, checks) = finish(&items, Outcome::Ran(BTreeMap::new(), String::new()));
-            return (
-                DeviceReport {
-                    name,
-                    id: id.to_string(),
-                    site,
-                    away,
-                    color,
-                    availability,
-                    expected_off: false,
-                    ip: own_ip,
-                    via,
-                    checks,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                },
-                false,
-            );
+            let checked = finish(&items, Outcome::Ran(BTreeMap::new(), String::new()));
+            return (report(checked), false);
         }
     }
     let outcome = session(
@@ -774,20 +772,7 @@ fn check_device(
         Outcome::NotLocated(d) => (ds.is_some_and(|d| d.monitoring), d.clone()),
         _ => (false, String::new()),
     };
-    let (color, checks) = finish(&items, outcome);
-    let report = DeviceReport {
-        name,
-        id: id.to_string(),
-        site,
-        away,
-        color,
-        availability,
-        expected_off: false,
-        ip: own_ip,
-        via,
-        checks,
-        duration_ms: started.elapsed().as_millis() as u64,
-    };
+    let report = report(finish(&items, outcome));
     if unreachable && availability == Availability::OnDemand {
         return (off_report(report, &why), true);
     }
@@ -1062,13 +1047,7 @@ pub fn network_item(d: &DeviceStatus) -> Item {
     use lablink_core::model::NetworkState as N;
     let latency = d
         .latency_ms
-        .map(|m| {
-            if m == 0 {
-                ", <1 ms".to_string()
-            } else {
-                format!(", {m} ms")
-            }
-        })
+        .map(|m| format!(", {}", lablink_core::time::format_latency(m)))
         .unwrap_or_default();
     let r = match d.network {
         N::Online => (CheckStatus::Ok, format!("online{latency}")),
@@ -1157,18 +1136,6 @@ pub fn human_text(c: &CheckResult) -> String {
         _ if c.not_checked => format!("NOT CHECKED {}", c.detail),
         st => format!("{} {}", st.word(), c.detail).trim_end().to_string(),
     })
-}
-
-fn printable(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
 }
 
 fn paint(on: bool, code: &str, text: &str) -> String {

@@ -97,19 +97,6 @@ pub fn port_word(p: PortState) -> &'static str {
     }
 }
 
-pub fn latency_text(ms: Option<u64>) -> String {
-    ms.map_or_else(
-        || "latency -".into(),
-        |m| {
-            if m == 0 {
-                "<1 ms".into()
-            } else {
-                format!("{m} ms")
-            }
-        },
-    )
-}
-
 pub fn last_seen_text(ms: Option<u64>) -> String {
     ms.map_or_else(
         || "never seen".into(),
@@ -282,9 +269,17 @@ pub fn presence(d: &DeviceStatus, on_demand: bool) -> (&'static str, Level) {
 }
 
 /// Its name, with the place when `among` has another one of that name.
-pub fn unique_name(d: &DeviceStatus, among: &[DeviceStatus]) -> String {
+pub fn unique_name<'a>(
+    d: &DeviceStatus,
+    among: impl IntoIterator<Item = &'a DeviceStatus>,
+) -> String {
     let name = display_name(d);
-    if among.iter().filter(|o| display_name(o) == name).count() > 1 {
+    if among
+        .into_iter()
+        .filter(|o| display_name(o) == name)
+        .count()
+        > 1
+    {
         format!("{name} ({})", d.site_name)
     } else {
         name.to_string()
@@ -485,8 +480,6 @@ mod tests {
 
     #[test]
     fn text_helpers() {
-        assert_eq!(latency_text(Some(12)), "12 ms");
-        assert_eq!(latency_text(None), "latency -");
         assert_eq!(last_seen_text(Some(240_000)), "last seen 4m ago");
         assert_eq!(last_seen_text(None), "never seen");
         let mut d = dev();

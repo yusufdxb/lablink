@@ -71,7 +71,7 @@ pub fn overall(r: &lablink_doctor::DeviceReport) -> (&'static str, Level) {
 
 /// One device's checks: what was looked at, how it is, what was measured.
 pub fn check_rows(ui: &mut egui::Ui, d: &lablink_doctor::DeviceReport) {
-    for row in &flow::doctor_device(d).rows {
+    for row in &flow::doctor_rows(d) {
         kit::fact(ui, &row.label, |ui| {
             kit::status_line(ui, row.level, view::plain(row.word));
             if !row.detail.is_empty() {

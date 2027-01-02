@@ -2,7 +2,7 @@
 //! so everything is unit-testable.
 
 use crate::view::Level;
-use lablink_core::model::{Color, DiscoveredHost, KeyView, TrustReport};
+use lablink_core::model::{DiscoveredHost, KeyView, TrustReport};
 use lablink_doctor::{CheckStatus, Report, Verdict};
 
 /// Unmatched hosts (candidates for adoption) first, then hosts that already
@@ -238,18 +238,6 @@ pub struct DoctorRow {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DoctorDevice {
-    pub name: String,
-    pub color: Color,
-    /// Asleep or powered off by plan (`availability: on_demand`): lay it out
-    /// as [`lablink_doctor::OFF_LABEL`] in the off color, not as `color`.
-    pub expected_off: bool,
-    pub address: String,
-    pub duration_ms: u64,
-    pub rows: Vec<DoctorRow>,
-}
-
 /// The verdict over all devices, as a sentence.
 pub fn verdict(r: &Report) -> (&'static str, Level) {
     let t = lablink_doctor::Tally::of(
@@ -276,39 +264,27 @@ pub fn verdict(r: &Report) -> (&'static str, Level) {
     }
 }
 
-/// One device of a doctor report, ready to lay out.
-pub fn doctor_device(d: &lablink_doctor::DeviceReport) -> DoctorDevice {
-    DoctorDevice {
-        name: d.name.clone(),
-        color: d.color,
-        expected_off: d.expected_off,
-        address: match (&d.ip, &d.via) {
-            (Some(ip), Some(g)) => format!("{ip} via {g}"),
-            (Some(ip), None) => ip.clone(),
-            (None, _) => "no address".into(),
-        },
-        duration_ms: d.duration_ms,
-        rows: d
-            .checks
-            .iter()
-            .map(|c| DoctorRow {
-                label: c.label.clone(),
-                word: if c.not_checked {
-                    "NOT CHECKED"
-                } else {
-                    c.status.word()
-                },
-                level: check_level(c.status),
-                detail: c.detail.clone(),
-            })
-            .collect(),
-    }
+/// The checks of one device, ready to lay out.
+pub fn doctor_rows(d: &lablink_doctor::DeviceReport) -> Vec<DoctorRow> {
+    d.checks
+        .iter()
+        .map(|c| DoctorRow {
+            label: c.label.clone(),
+            word: if c.not_checked {
+                "NOT CHECKED"
+            } else {
+                c.status.word()
+            },
+            level: check_level(c.status),
+            detail: c.detail.clone(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lablink_core::model::PortState;
+    use lablink_core::model::{Color, PortState};
     use lablink_doctor::{CheckResult, DeviceReport};
 
     fn key(fp: &str) -> KeyView {
@@ -538,10 +514,9 @@ mod tests {
             },
         ]);
         assert_eq!(verdict(&r).1, Level::Bad);
-        let v: Vec<DoctorDevice> = r.devices.iter().map(doctor_device).collect();
-        assert_eq!(v[0].name, "gpu-ws");
-        assert_eq!(v[0].address, "no address");
-        let rows: Vec<(&str, Level)> = v[0].rows.iter().map(|r| (r.word, r.level)).collect();
+        assert_eq!(r.devices[0].name, "gpu-ws");
+        let v: Vec<Vec<DoctorRow>> = r.devices.iter().map(doctor_rows).collect();
+        let rows: Vec<(&str, Level)> = v[0].iter().map(|r| (r.word, r.level)).collect();
         assert_eq!(
             rows,
             [
@@ -550,11 +525,6 @@ mod tests {
                 ("FAIL", Level::Bad)
             ]
         );
-        assert_eq!(v[1].address, "192.168.50.161 via jetson-a");
-        assert_eq!(
-            (v[1].rows[0].word, v[1].rows[0].level),
-            ("SKIP", Level::Neutral)
-        );
-        assert_eq!(v[0].duration_ms, 640);
+        assert_eq!((v[1][0].word, v[1][0].level), ("SKIP", Level::Neutral));
     }
 }

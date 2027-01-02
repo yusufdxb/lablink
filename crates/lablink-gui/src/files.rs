@@ -19,13 +19,15 @@ use std::{
     },
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Sort {
+    #[default]
     Name,
     Type,
     Size,
     Modified,
 }
+#[derive(Default)]
 struct Browser {
     path: String,
     edit_path: String,
@@ -40,25 +42,6 @@ struct Browser {
     sort: Sort,
     descending: bool,
     show_location: bool,
-}
-impl Default for Browser {
-    fn default() -> Self {
-        Self {
-            path: String::new(),
-            edit_path: String::new(),
-            entries: Vec::new(),
-            selected: BTreeSet::new(),
-            anchor: None,
-            history: Vec::new(),
-            generation: 0,
-            loading: false,
-            ready: false,
-            error: None,
-            sort: Sort::Name,
-            descending: false,
-            show_location: false,
-        }
-    }
 }
 impl Browser {
     fn sorted(&self) -> Vec<&Entry> {
@@ -531,17 +514,22 @@ impl Files {
             return;
         };
         let names: Vec<_> = self.browser(side).selected.iter().cloned().collect();
+        let from = self.browser(side).path.clone();
+        self.transfer(&device, side, &from, &names);
+    }
+    /// Copy `names` in `from`, a folder on `side`, to the other side's folder.
+    fn transfer(&mut self, device: &str, side: Side, from: &str, names: &[String]) {
         for name in names {
             if side == Side::Local {
                 self.enqueue(
-                    device.clone(),
+                    device.to_string(),
                     Direction::Upload,
-                    PathBuf::from(&self.local.path).join(name),
+                    PathBuf::from(from).join(name),
                     self.remote.path.clone(),
                 );
-            } else if let Ok(remote) = lablink_files::remote_join(&self.remote.path, &name) {
+            } else if let Ok(remote) = lablink_files::remote_join(from, name) {
                 self.enqueue(
-                    device.clone(),
+                    device.to_string(),
                     Direction::Download,
                     PathBuf::from(&self.local.path),
                     remote,
@@ -843,25 +831,7 @@ impl Files {
                         .flatten()
                     {
                         if drag.side != side && drag.device == device {
-                            for name in &drag.names {
-                                if side == Side::Remote {
-                                    self.enqueue(
-                                        device.clone(),
-                                        Direction::Upload,
-                                        PathBuf::from(&drag.path).join(name),
-                                        self.remote.path.clone(),
-                                    );
-                                } else if let Ok(path) =
-                                    lablink_files::remote_join(&drag.path, name)
-                                {
-                                    self.enqueue(
-                                        device.clone(),
-                                        Direction::Download,
-                                        PathBuf::from(&self.local.path),
-                                        path,
-                                    );
-                                }
-                            }
+                            self.transfer(&device, drag.side, &drag.path, &drag.names);
                         }
                     }
                 }
