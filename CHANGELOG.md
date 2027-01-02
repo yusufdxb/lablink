@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- zbus 5.19.3, which the desktop app links for screen readers on Linux, fixes
+  RUSTSEC-2026-0752. LabLink offers no D-Bus service, so it was not affected.
+  The exception for RUSTSEC-2026-0724 is gone: 5.19.1 and newer have that fix.
+
 ## [0.5.0] - 2026-12-29
 
 A pre-release for Linux on x86-64: any ROS 2 computer as a source, not a
