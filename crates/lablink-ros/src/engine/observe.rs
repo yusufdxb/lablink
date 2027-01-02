@@ -305,13 +305,7 @@ impl Engine<'_> {
         watch: &[String],
         settle: f32,
     ) -> Result<Delivery, ProbeError> {
-        let once = |live_s| {
-            let here = match &here {
-                HereEnv::Managed(s, d) => HereEnv::Managed(s, d),
-                HereEnv::AsIs(q) => HereEnv::AsIs(q),
-            };
-            self.deliver_once(f, here, robot, watch, settle, live_s)
-        };
+        let once = |live_s| self.deliver_once(f, here, robot, watch, settle, live_s);
         let d = once(probe::LIVE_S)?;
         if !(d.both_ways() && d.suspect()) {
             return Ok(d);

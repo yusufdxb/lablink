@@ -12,7 +12,7 @@ use crate::relay::{Plan, Shape, Status};
 use crate::script::QueryEnv;
 use crate::spec::{EnvSpec, KEYS, RELAY_PROFILE};
 use crate::transport::{Flow, Mode, Requested, Settings};
-use lablink_core::paths::{create_private_dir, open_lock_file};
+use lablink_core::paths::{create_private_dir, open_lock_file, write_private};
 use lablink_core::time::now_ms;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -111,6 +111,16 @@ pub struct Need {
     /// Set when `--allow <permission>` lets LabLink do it.
     pub permission: Option<Permission>,
     pub what: String,
+}
+
+impl Need {
+    /// Something LabLink cannot do for the user.
+    pub fn note(what: impl Into<String>) -> Need {
+        Need {
+            permission: None,
+            what: what.into(),
+        }
+    }
 }
 
 /// The two ends as last seen, for display.
@@ -742,26 +752,6 @@ fn put_keys(d: &Path, keys: &[(&str, Vec<u8>)]) -> std::io::Result<()> {
     create_private_dir(&e)?;
     keys.iter()
         .try_for_each(|(n, data)| write_private(&e.join(n), data))
-}
-
-/// Replace `path` atomically with a private file.
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("new-{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let r = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
 }
 
 fn claim_of(p: &Profile) -> Option<Claim> {

@@ -51,11 +51,7 @@ impl Engine<'_> {
             }
             let s = t.relay.map(|s| s.status());
             if let Some(s) = s.or_else(|| self.store.relay_status(&f.device)) {
-                for c in diagnose::relay_types(&f.device, &s) {
-                    if !causes.iter().any(|x| x.summary == c.summary) {
-                        causes.push(c);
-                    }
-                }
+                diagnose::add_new(&mut causes, diagnose::relay_types(&f.device, &s));
             }
         }
         if !spec.relay && !causes.iter().any(|c| c.code == Code::LargeMessagesLost) {

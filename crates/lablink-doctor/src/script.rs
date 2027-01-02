@@ -402,18 +402,20 @@ pub fn parse_ip_br(lines: &[String]) -> Option<(String, Option<String>)> {
     Some((state, ip))
 }
 
-/// Does a CycloneDDS XML file name this interface (ignoring XML comments)?
-pub fn cyclone_config_names(xml: &str, iface: &str) -> bool {
-    let mut text = String::new();
+/// `xml` without its comments; one that is not closed goes to the end.
+pub fn strip_comments(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     while let Some(i) = rest.find("<!--") {
-        text.push_str(&rest[..i]);
-        rest = match rest[i..].find("-->") {
-            Some(j) => &rest[i + j + 3..],
-            None => "",
-        };
+        out.push_str(&rest[..i]);
+        rest = rest[i..].split_once("-->").map_or("", |(_, r)| r);
     }
-    text.push_str(rest);
+    out + rest
+}
+
+/// Does a CycloneDDS XML file name this interface (ignoring XML comments)?
+pub fn cyclone_config_names(xml: &str, iface: &str) -> bool {
+    let text = strip_comments(xml);
     let mut from = 0;
     while let Some(i) = text[from..].find("<NetworkInterface") {
         let start = from + i + "<NetworkInterface".len();

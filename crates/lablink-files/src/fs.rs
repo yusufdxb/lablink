@@ -136,14 +136,14 @@ pub fn local_rename(path: &Path, old: &str, new: &str) -> Result<()> {
 pub fn rename_noreplace(dir: &Dir, old: &str, new: &str) -> Result<()> {
     rename_between_noreplace(dir, old, dir, new)
 }
-#[cfg(target_os = "linux")]
 pub fn rename_between_noreplace(from: &Dir, old: &str, to: &Dir, new: &str) -> Result<()> {
     validate_name(old)?;
     validate_name(new)?;
     use std::{ffi::CString, os::fd::AsRawFd};
     let old = CString::new(old).map_err(|_| Error::Refused("Invalid filename".into()))?;
     let new = CString::new(new).map_err(|_| Error::Refused("Invalid filename".into()))?;
-    // SAFETY: live directory descriptor and NUL-terminated single components.
+    // SAFETY (both): live directory descriptor and NUL-terminated single components.
+    #[cfg(target_os = "linux")]
     let result = unsafe {
         libc::renameat2(
             from.as_raw_fd(),
@@ -153,19 +153,8 @@ pub fn rename_between_noreplace(from: &Dir, old: &str, to: &Dir, new: &str) -> R
             libc::RENAME_NOREPLACE,
         )
     };
-    if result != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(())
-}
-#[cfg(target_os = "macos")]
-pub fn rename_between_noreplace(from: &Dir, old: &str, to: &Dir, new: &str) -> Result<()> {
-    validate_name(old)?;
-    validate_name(new)?;
-    use std::{ffi::CString, os::fd::AsRawFd};
-    let old = CString::new(old).map_err(|_| Error::Refused("Invalid filename".into()))?;
-    let new = CString::new(new).map_err(|_| Error::Refused("Invalid filename".into()))?;
-    // SAFETY: live directory descriptor and NUL-terminated single components.
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
     let result = unsafe {
         libc::renameatx_np(
             from.as_raw_fd(),

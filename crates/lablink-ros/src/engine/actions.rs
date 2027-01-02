@@ -133,18 +133,12 @@ impl Engine<'_> {
                         .iter_mut()
                         .for_each(|x| x.committed |= x.action == a);
                     self.store.save(p)?;
-                    needs.push(Need {
-                        permission: None,
-                        what: format!("on the robot, when it is safe to restart its nodes: `{source}` before starting them, then run `lablink ros connect` again"),
-                    });
+                    needs.push(Need::note(format!("on the robot, when it is safe to restart its nodes: `{source}` before starting them, then run `lablink ros connect` again")));
                     return Ok(());
                 }
                 Err(e) => {
                     self.rollback(at, p)?;
-                    needs.push(Need {
-                        permission: None,
-                        what: e,
-                    });
+                    needs.push(Need::note(e));
                 }
             }
         }
@@ -152,10 +146,9 @@ impl Engine<'_> {
             permission: Some(Permission::RobotEnv),
             what: a.describe(),
         });
-        needs.push(Need {
-            permission: None,
-            what: format!("or set this yourself before starting the robot's nodes:\n{content}"),
-        });
+        needs.push(Need::note(format!(
+            "or set this yourself before starting the robot's nodes:\n{content}"
+        )));
         Ok(())
     }
 }

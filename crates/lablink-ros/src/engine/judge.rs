@@ -275,10 +275,7 @@ pub(super) fn advice(causes: &[Cause]) -> Vec<Need> {
         .iter()
         .filter(|c| c.blocking && c.side != Side::Here || c.code == Code::FirewallHere)
         .filter_map(|c| c.hint.clone())
-        .map(|what| Need {
-            permission: None,
-            what,
-        })
+        .map(Need::note)
         .collect()
 }
 
@@ -347,10 +344,7 @@ impl ActionNeeded {
                 ),
                 false => format!("nothing was connected: {}", self.0),
             },
-            needs: vec![Need {
-                permission: None,
-                what: self.0,
-            }],
+            needs: vec![Need::note(self.0)],
             ..unreachable(p, at, &RemoteError::Failed(String::new()), t0)
         }
     }
