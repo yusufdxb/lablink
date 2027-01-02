@@ -5,12 +5,7 @@ use super::*;
 impl Engine<'_> {
     // ---- changes outside LabLink's files -------------------------------------
 
-    pub(super) fn run_action(
-        &self,
-        at: &Located,
-        a: &Action,
-        script: &str,
-    ) -> Result<String, String> {
+    fn run_action(&self, at: &Located, a: &Action, script: &str) -> Result<String, String> {
         let t = Duration::from_secs(30);
         let out = if a.on_robot() {
             self.robot.run(&at.id, script, t)

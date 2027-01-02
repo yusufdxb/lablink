@@ -25,7 +25,7 @@ impl Engine<'_> {
 
     /// Commands are limited now, and the files of a direct connection from
     /// before would let a program that reads them send anything.
-    pub(super) fn no_open_way_round(&self, p: &Profile) -> Result<(), EngineError> {
+    fn no_open_way_round(&self, p: &Profile) -> Result<(), EngineError> {
         if p.requested.limited && p.verified.as_ref().is_some_and(|v| !v.spec.relay) {
             self.store.clear_env(&p.device)?;
         }

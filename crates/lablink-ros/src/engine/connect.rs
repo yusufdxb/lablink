@@ -145,7 +145,7 @@ impl Engine<'_> {
         Ok(())
     }
 
-    pub(super) fn connect_locked(
+    fn connect_locked(
         &self,
         at: &Located,
         o: &ConnectOptions,
@@ -752,7 +752,7 @@ impl Engine<'_> {
     /// The user's own environment is the connection. Nothing is written but
     /// the record of it.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    pub(super) fn keep_own(
+    fn keep_own(
         &self,
         at: &Located,
         p: &mut Profile,

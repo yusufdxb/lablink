@@ -3,6 +3,37 @@
 use super::*;
 
 impl Registry {
+    /// LabLink works with the devices of this site now (ACTIVE, or not yet
+    /// confirmed); AWAY sites are left alone.
+    pub fn site_engaged(&self, site: &str) -> bool {
+        self.site_state(site) != SiteState::Away
+    }
+
+    pub fn site_state(&self, site: &str) -> SiteState {
+        if let Some(v) = self.tailnets.get(site) {
+            // While the tailnet itself is down, its unreachable machines are
+            // not failures of those machines.
+            return match v.state {
+                TailnetState::Connected => SiteState::Active,
+                _ => SiteState::Unknown,
+            };
+        }
+        self.decisions
+            .get(site)
+            .map(|d| d.state)
+            .unwrap_or(SiteState::Unknown)
+    }
+
+    /// Ids of the sites that are not AWAY.
+    pub fn engaged_sites(&self) -> Vec<String> {
+        self.cfg
+            .sites
+            .iter()
+            .filter(|s| self.site_engaged(&s.id))
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
     /// Restore the site mode and learned gateway signatures from the cache.
     pub fn restore_sites(&mut self, mode: Option<&str>, learned: Option<&str>) {
         if let Some(m) = mode.and_then(|m| serde_json::from_str::<SiteMode>(m).ok()) {
@@ -30,7 +61,7 @@ impl Registry {
     }
 
     /// Local, non-secret signals from the latest snapshot.
-    pub(super) fn local_signals(&self) -> sites::LocalSignals {
+    fn local_signals(&self) -> sites::LocalSignals {
         let Some(snap) = self.snapshot.as_ref() else {
             return Default::default();
         };
@@ -64,7 +95,7 @@ impl Registry {
         }
     }
 
-    pub(super) fn knowledge(&self, site: &str) -> sites::SiteKnowledge {
+    fn knowledge(&self, site: &str) -> sites::SiteKnowledge {
         sites::SiteKnowledge {
             learned_gateway_macs: self.learned_gateways.get(site).cloned().unwrap_or_default(),
             device_macs: self
@@ -86,7 +117,7 @@ impl Registry {
     /// Devices that proved their identity with a pinned host key on a
     /// directly attached network: verified now, or seen recently while their
     /// site was not engaged.
-    pub(super) fn key_evidence(&self, now: u64) -> Vec<KeySighting> {
+    fn key_evidence(&self, now: u64) -> Vec<KeySighting> {
         let mut v: Vec<KeySighting> = self
             .devices
             .values()
@@ -283,12 +314,7 @@ impl Registry {
     /// any device answers. A MAC that contradicts one already recorded for
     /// the network (another place that reuses the subnet, or a replaced
     /// router) needs two of the site's devices to have proven their keys.
-    pub(super) fn learn_gateways(
-        &mut self,
-        site: &str,
-        signals: &sites::LocalSignals,
-        keys: &[KeySighting],
-    ) {
+    fn learn_gateways(&mut self, site: &str, signals: &sites::LocalSignals, keys: &[KeySighting]) {
         let Some(cfg) = self.cfg.site(site) else {
             return;
         };
@@ -337,7 +363,7 @@ impl Registry {
     /// Stop treating a site's devices as being checked: forget live probe
     /// state (so nothing stale turns RED later) but keep identity pins,
     /// addresses and any security finding.
-    pub(super) fn park_site(&mut self, site: &str) {
+    fn park_site(&mut self, site: &str) {
         for d in self.devices.values_mut().filter(|d| d.site == site) {
             d.park();
         }

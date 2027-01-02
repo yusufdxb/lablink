@@ -1,7 +1,5 @@
 //! Shared disposable loopback OpenSSH and mock daemon fixtures for integration tests.
 
-#![allow(dead_code)]
-
 use lablink_files::{transfer::Hooks, ConflictAction, Direction, Job, Progress};
 use lablink_ssh::Target;
 use std::{

@@ -1,214 +1,8 @@
-//! Host-key trust pinning, device adoption, forgetting, and runtime overrides.
+//! Adopting, changing, and forgetting devices.
 
 use super::*;
 
 impl Registry {
-    // --------------------------------------------------------------- trust --
-
-    /// Pin the `confirm`ed keys, and only them, after a fresh scan returned
-    /// every one of them.
-    pub fn trust(
-        &mut self,
-        name: &str,
-        ip: IpAddr,
-        scanned: &[HostKey],
-        confirm: &[String],
-        replace: bool,
-        now: u64,
-    ) -> Result<TrustReport, ApiError> {
-        let d = self
-            .devices
-            .get(name)
-            .ok_or_else(|| ApiError::new(ErrorCode::DeviceNotFound, name.to_string()))?;
-        if d.rec.current_ip != Some(ip) {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                format!("'{name}' moved during the trust operation; retry"),
-            ));
-        }
-        let mut want: Vec<&str> = confirm.iter().map(String::as_str).collect();
-        want.sort();
-        want.dedup();
-        let mut got: Vec<&str> = scanned.iter().map(|k| k.fingerprint.as_str()).collect();
-        got.sort();
-        if want.is_empty() || want.iter().any(|f| !got.contains(f)) {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                format!(
-                    "the host now presents [{}], not the confirmed [{}]; nothing pinned",
-                    got.join(", "),
-                    want.join(", ")
-                ),
-            ));
-        }
-        // A key the user did not confirm is never pinned, even when it was
-        // presented next to one they did.
-        let chosen: Vec<HostKey> = scanned
-            .iter()
-            .filter(|k| want.contains(&k.fingerprint.as_str()))
-            .cloned()
-            .collect();
-        let scanned = &chosen[..];
-        let pinned_before = self.pinned_view(name);
-        let has_pins = !d.pinned_fingerprints().is_empty();
-        let all_known = scanned
-            .iter()
-            .all(|k| d.pinned_fingerprints().contains(&k.fingerprint));
-        if has_pins && !all_known && !replace && d.identity == IdentityState::Mismatch {
-            return Err(ApiError::new(
-                ErrorCode::IdentityMismatch,
-                format!("'{name}' already has different pinned keys; pass --replace after verifying the machine out of band"),
-            ));
-        }
-        if has_pins && !all_known && !replace {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                format!(
-                    "'{name}' already has pinned keys that differ; pass --replace to discard them"
-                ),
-            ));
-        }
-        if all_known && has_pins {
-            let was_mismatch = d.identity == IdentityState::Mismatch;
-            self.fill_pin_blobs(name, scanned, now);
-            if was_mismatch {
-                // The user confirmed keys that are already pinned: lift the
-                // stop and let the host prove it holds them.
-                let d = self.devices.get_mut(name).unwrap();
-                d.identity = IdentityState::Unknown;
-                d.rec.mismatch = None;
-                d.key_proof_due = Some(ip);
-                self.event(
-                    Some(name),
-                    "identity_unknown",
-                    format!("identity mismatch cleared by explicit `lablink trust`: {ip} presents the pinned key(s) again; checking that it holds them"),
-                );
-                self.mark(name);
-                self.urgent = true;
-            }
-            return Ok(TrustReport {
-                schema_version: SCHEMA_VERSION,
-                device: name.into(),
-                ip: ip.to_string(),
-                action: if was_mismatch {
-                    "rechecking"
-                } else {
-                    "unchanged"
-                }
-                .into(),
-                scanned: key_views(scanned),
-                pinned_before: pinned_before.clone(),
-                pinned_now: pinned_before,
-            });
-        }
-        if d.cfg
-            .host_key_fingerprints
-            .iter()
-            .any(|f| !scanned.iter().any(|k| &k.fingerprint == f))
-            && replace
-        {
-            return Err(ApiError::new(
-                ErrorCode::Refused,
-                format!("'{name}' has fingerprints pinned in the config file; edit host_key_fingerprints there instead"),
-            ));
-        }
-        let d = self.devices.get_mut(name).unwrap();
-        if replace {
-            d.rec.pinned.clear();
-        }
-        for k in scanned {
-            if !d.rec.pinned.iter().any(|p| p.fingerprint == k.fingerprint) {
-                d.rec.pinned.push(PinnedKey {
-                    key_type: k.key_type.clone(),
-                    fingerprint: k.fingerprint.clone(),
-                    public_key: k.public_key.clone(),
-                    source: "trust".into(),
-                    pinned_at_ms: now,
-                });
-            }
-        }
-        d.observed_keys = scanned.to_vec();
-        if d.identity == IdentityState::Mismatch {
-            d.identity = IdentityState::Unknown;
-        }
-        d.rec.mismatch = None;
-        self.known_hosts_dirty = true;
-        let fps: Vec<&str> = scanned.iter().map(|k| k.fingerprint.as_str()).collect();
-        self.event(
-            Some(name),
-            "key_pinned",
-            format!(
-                "pinned host key(s) {} at {ip} by explicit `lablink trust`{}",
-                fps.join(", "),
-                if replace {
-                    " (replaced previous pins)"
-                } else {
-                    ""
-                }
-            ),
-        );
-        // Verified once the host proves it holds the key (next check).
-        self.devices.get_mut(name).unwrap().key_proof_due = Some(ip);
-        self.mark(name);
-        self.urgent = true;
-        Ok(TrustReport {
-            schema_version: SCHEMA_VERSION,
-            device: name.into(),
-            ip: ip.to_string(),
-            action: "pinned".into(),
-            scanned: key_views(scanned),
-            pinned_before,
-            pinned_now: self.pinned_view(name),
-        })
-    }
-
-    pub fn pinned_view(&self, name: &str) -> Vec<KeyView> {
-        self.devices
-            .get(name)
-            .map(|d| {
-                d.rec
-                    .pinned
-                    .iter()
-                    .map(|p| KeyView {
-                        key_type: p.key_type.clone(),
-                        fingerprint: p.fingerprint.clone(),
-                        source: Some(p.source.clone()),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Current IP and port for a trust scan.
-    pub fn trust_target(&self, name: &str) -> Result<(String, IpAddr, u16), ApiError> {
-        let name = self.require(name)?;
-        let d = &self.devices[&name];
-        if !d.cfg.ssh {
-            return Err(ApiError::new(
-                ErrorCode::Refused,
-                format!("'{name}' is configured without SSH"),
-            ));
-        }
-        // Its last address may be anybody's machine where the user is now.
-        if !self.device_engaged(d) {
-            return Err(ApiError::new(
-                ErrorCode::Unreachable,
-                format!(
-                    "'{name}' belongs to {}, which is AWAY: its identity can only be read there (`lablink site use {}` if you are there)",
-                    self.site_name(&d.site),
-                    d.site
-                ),
-            ));
-        }
-        let ip = d.rec.current_ip.ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::Unreachable,
-                format!("'{name}' has no known current address"),
-            )
-        })?;
-        Ok((name, ip, d.cfg.ssh_port))
-    }
-
     // ----------------------------------------------------------- overrides --
 
     /// Forget a device's pinned keys, addresses, learned MACs and runtime
@@ -261,7 +55,7 @@ impl Registry {
     }
 
     /// Apply validated changes; returns one message per changed setting.
-    pub(super) fn apply_changes(
+    fn apply_changes(
         &mut self,
         name: &str,
         c: &DeviceChanges,
@@ -411,7 +205,7 @@ impl Registry {
     /// The site a newly adopted device joins: the one named, else the only
     /// engaged site whose networks contain the address, else the only
     /// active site, else the only site.
-    pub(super) fn adoption_site(&self, ip: IpAddr, site: Option<&str>) -> Result<String, ApiError> {
+    fn adoption_site(&self, ip: IpAddr, site: Option<&str>) -> Result<String, ApiError> {
         if let Some(s) = site {
             return self.cfg.site(s).map(|x| x.id.clone()).ok_or_else(|| {
                 ApiError::new(

@@ -5,7 +5,7 @@ use super::*;
 impl Registry {
     // ------------------------------------------------------------- resolve --
 
-    pub(super) fn ssh_cfg(&self) -> &SshConfig {
+    fn ssh_cfg(&self) -> &SshConfig {
         &self.cfg.ssh
     }
 
@@ -51,7 +51,7 @@ impl Registry {
     /// The same physical machine on another network: a tailnet is involved
     /// and it proved a host key that is pinned for `d` too. Never used for a
     /// device whose own address presented a wrong key.
-    pub(super) fn same_machine_elsewhere(&self, d: &Device) -> Option<&Device> {
+    fn same_machine_elsewhere(&self, d: &Device) -> Option<&Device> {
         if d.identity == IdentityState::Mismatch {
             return None;
         }

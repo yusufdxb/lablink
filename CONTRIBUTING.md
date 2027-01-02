@@ -62,11 +62,6 @@ of the commit, so artifacts always match one commit.
   variants at the end, never rename or renumber.
 - Platform-specific code belongs in `lablink-platform`, `lablink-discovery`
   or `lablink-setup` (see [docs/PORTABILITY.md](docs/PORTABILITY.md)).
-- Keep modules focused on a single responsibility (review files exceeding
-  ~500 lines for mixed responsibilities, preserving a single owner of state
-  without extra locks or speculative abstractions).
-- Update canonical documentation in place instead of creating repeated
-  reports or versioned copies, and never commit caches or build outputs.
 
 ## Pull requests
 

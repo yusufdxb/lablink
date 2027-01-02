@@ -1,4 +1,4 @@
-//! Tailnet overlay reconciliation and peer status views.
+//! Tailnet overlay: its machines, and devices of AWAY sites reached through it.
 
 use super::*;
 
@@ -16,12 +16,160 @@ pub(super) struct TailnetView {
 
 /// How long a machine must be missing from a connected tailnet before its
 /// automatically created device is removed.
-pub(super) const TAILNET_GONE_MS: u64 = 120_000;
+const TAILNET_GONE_MS: u64 = 120_000;
 /// Reachable tailnet devices are checked this often (each check starts a
 /// `tailscale` process).
 pub(super) const TAILNET_CHECK_INTERVAL_S: u64 = 20;
 
 impl Registry {
+    /// `site` is a tailnet, whose devices come and go with its machines.
+    pub(super) fn is_tailnet(&self, site: &str) -> bool {
+        self.cfg.tailnet(site).is_some()
+    }
+
+    /// The followed tailnet a scoped address belongs to.
+    pub(super) fn tailnet_at(&self, ip: IpAddr) -> Option<&TailnetConfig> {
+        let (scope, _) = lablink_core::tailnet::unscoped(ip)?;
+        self.followed
+            .iter()
+            .find(|t| lablink_core::tailnet::scope(&t.id) == scope)
+    }
+
+    /// `d` can be reached from anywhere: at its own confirmed tailnet address
+    /// or through a gateway that has one.
+    pub(super) fn has_remote_path(&self, d: &Device) -> bool {
+        d.remote_ip().is_some()
+            || d.cfg.via.as_deref().is_some_and(|gw| {
+                self.devices
+                    .get(&device_id(&d.site, gw))
+                    .is_some_and(|g| g.remote_ip().is_some())
+            })
+    }
+
+    /// `d` is worked with although its site is AWAY. Only its tailnet path is
+    /// used then: the addresses it has at its site may be other machines here.
+    pub(super) fn reached_remotely(&self, d: &Device) -> bool {
+        !self.site_engaged(&d.site) && self.has_remote_path(d)
+    }
+
+    /// `d` as a machine of the system's own tailnet, at the address the user
+    /// gave it (or it was last used at): the tailnet, that address, and
+    /// whether it is connected there now. A tailnet address names the same
+    /// machine everywhere, unlike the private addresses of a site. Other
+    /// tailnets have devices of their own.
+    pub(super) fn tailnet_entry(&self, d: &Device) -> Option<(&TailnetConfig, IpAddr, bool)> {
+        if self.is_tailnet(&d.site) || d.cfg.via.is_some() {
+            return None;
+        }
+        // One with `remote` names its machine there: only that one is used.
+        if d.cfg.remote.is_some() {
+            return None;
+        }
+        let t = self.cfg.tailnets.iter().find(|t| t.socket.is_none())?;
+        let v = self.tailnets.get(&t.id)?;
+        let ours = d.cfg.expected_ip_addrs();
+        let p = v.last.as_ref()?.peers.iter().find(|p| {
+            let ip = IpAddr::V4(p.ip);
+            ours.contains(&ip) || d.rec.current_ip == Some(ip)
+        })?;
+        let online = v.state == TailnetState::Connected && p.online && !p.expired;
+        Some((t, IpAddr::V4(p.ip), online))
+    }
+
+    /// The only address at which `d` may be used while its site is AWAY.
+    pub(super) fn remote_address(&self, d: &Device) -> Option<IpAddr> {
+        if self.is_tailnet(&d.site) || self.site_state(&d.site) != SiteState::Away {
+            return None;
+        }
+        let (t, ip, online) = self.tailnet_entry(d)?;
+        // Userspace-mode `tailscaled` has no address on this computer: the
+        // system would send this elsewhere.
+        let me = self.tailnets.get(&t.id)?.last.as_ref()?.self_ip;
+        let routed = self.snapshot.as_ref().is_none_or(|s| {
+            me.is_some_and(|me| {
+                let mine = s.interfaces.iter().flat_map(|i| &i.addrs);
+                mine.into_iter().any(|a| a.addr() == IpAddr::V4(me))
+            })
+        });
+        // One machine configured at two sites is used as one of them: the
+        // one the user is at, else the first.
+        let taken = || {
+            self.devices.values().any(|o| {
+                o.id != d.id
+                    && !self.is_tailnet(&o.site)
+                    && (self.site_engaged(&o.site) || o.id < d.id)
+                    && (o.rec.current_ip == Some(ip) || o.cfg.expected_ip_addrs().contains(&ip))
+            })
+        };
+        (online && routed && !taken()).then_some(ip)
+    }
+
+    /// Point the devices of AWAY sites that a tailnet reaches at their
+    /// address there: a private address of the site may be anybody's here.
+    /// Those it stopped reaching are parked. Returns the devices to check.
+    pub(super) fn follow_remote(&mut self) -> Vec<String> {
+        let now: BTreeMap<String, IpAddr> = self
+            .devices
+            .values()
+            .filter_map(|d| Some((d.id.clone(), self.remote_address(d)?)))
+            .collect();
+        let before = std::mem::take(&mut self.remote);
+        for id in before.iter().filter(|id| !now.contains_key(*id)) {
+            // Back at its site it goes on as it is, else nothing checks it.
+            if let Some(d) = self.devices.get(id) {
+                if !self.site_engaged(&d.site) {
+                    self.devices.get_mut(id).expect("exists").park();
+                }
+            }
+        }
+        let mut wake = Vec::new();
+        // Back at the site: its own network again, if the device is known
+        // there. When it does not answer, the tailnet address is tried next.
+        for id in before.iter().filter(|id| !now.contains_key(*id)) {
+            let Some(d) = self.devices.get(id) else {
+                continue;
+            };
+            if !self.site_engaged(&d.site) {
+                continue;
+            }
+            let mut known: Vec<&AddressRecord> = d.rec.addresses.iter().collect();
+            known.sort_by_key(|a| std::cmp::Reverse(a.last_seen_ms));
+            let here = known
+                .into_iter()
+                .map(|a| a.ip)
+                .chain(d.cfg.expected_ip_addrs())
+                .find(|ip| d.rec.current_ip != Some(*ip) && self.is_attached_ip(*ip));
+            if let Some(ip) = here {
+                let d = self.devices.get_mut(id).expect("exists");
+                d.rec.current_ip = Some(ip);
+                d.net.reset();
+                d.reset_runtime_for_new_ip();
+                self.mark(id);
+                wake.push(id.clone());
+            }
+        }
+        for (id, ip) in &now {
+            let d = self.devices.get_mut(id).expect("exists");
+            let old = d.rec.current_ip;
+            if old != Some(*ip) {
+                d.rec.current_ip = Some(*ip);
+                d.net.reset();
+                d.reset_runtime_for_new_ip();
+                self.event(
+                    Some(id),
+                    "remote",
+                    format!("its site is away: using its tailnet address {ip}"),
+                );
+                self.mark(id);
+            }
+            if old != Some(*ip) || !before.contains(id) {
+                wake.push(id.clone());
+            }
+        }
+        self.remote = now.into_keys().collect();
+        wake
+    }
+
     /// Take in what a tailnet's `tailscaled` reported: create a device for
     /// every machine that may run SSH, follow address changes, and drop
     /// devices whose machine left the tailnet. Returns the devices that need
@@ -174,7 +322,7 @@ impl Registry {
     /// The configured device that already covers the machine at `ip` of the
     /// system tailnet. Addresses of other tailnets are never compared: the
     /// same address there is another machine.
-    pub(super) fn configured_at(
+    fn configured_at(
         &self,
         t: &lablink_core::config::TailnetConfig,
         ip: std::net::Ipv4Addr,
@@ -191,7 +339,7 @@ impl Registry {
     }
 
     /// Where the followed tailnets say a device with `remote.tailscale` is.
-    pub(super) fn locate_remote(
+    fn locate_remote(
         &self,
         want: &lablink_core::config::TailscaleRemote,
     ) -> Result<IpAddr, String> {
@@ -215,7 +363,7 @@ impl Registry {
     /// Follow what the tailnets say about devices with `remote.tailscale`. A
     /// device whose tailnet, address or node is no longer confirmed loses the
     /// path at once. Returns the devices to check now.
-    pub(super) fn refresh_remotes(&mut self) -> Vec<String> {
+    fn refresh_remotes(&mut self) -> Vec<String> {
         let mut wake = Vec::new();
         for id in self.device_names() {
             let d = &self.devices[&id];
@@ -275,46 +423,6 @@ impl Registry {
         if d.remote_ip().is_some() && elsewhere && !self.site_engaged(&d.site) {
             self.devices.get_mut(id).expect("exists").unlocate();
         }
-    }
-
-    /// A new tailnet machine presents a host key that is already pinned for
-    /// one of the user's devices: it is that machine on another network, and
-    /// the same pin applies. It still has to prove it holds the key.
-    pub(super) fn pin_from_same_machine(&mut self, name: &str, keys: &[HostKey], now: u64) {
-        if !self.devices[name].pinned_fingerprints().is_empty() {
-            return;
-        }
-        let found = self
-            .devices
-            .values()
-            .filter(|o| o.id != name && o.identity != IdentityState::Mismatch)
-            .find_map(|o| {
-                let pins = o.pinned_fingerprints();
-                keys.iter()
-                    .find(|k| pins.contains(&k.fingerprint))
-                    .map(|k| (o.id.clone(), k.clone()))
-            });
-        let Some((other, k)) = found else { return };
-        let d = self.devices.get_mut(name).expect("exists");
-        d.rec.pinned.push(PinnedKey {
-            key_type: k.key_type,
-            fingerprint: k.fingerprint.clone(),
-            public_key: k.public_key,
-            source: "same_machine".into(),
-            pinned_at_ms: now,
-        });
-        self.known_hosts_dirty = true;
-        self.urgent = true;
-        self.event(
-            Some(name),
-            "key_pinned",
-            format!(
-                "pinned host key {} (already pinned for '{other}')",
-                k.fingerprint
-            ),
-        );
-        self.mark(name);
-        self.adopt_login_of_same_machine(name);
     }
 
     /// Log in to a tailnet machine the way its configured twin does: the
@@ -389,7 +497,7 @@ impl Registry {
 
     /// A name for `d` that keeps meaning it when other machines join:
     /// tailnet machines always with their tailnet.
-    pub(super) fn reference_to(&self, d: &Device) -> String {
+    fn reference_to(&self, d: &Device) -> String {
         if self.is_tailnet(&d.site) {
             d.id.clone()
         } else {

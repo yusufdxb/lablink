@@ -323,7 +323,7 @@ impl Engine<'_> {
             .unwrap_or(d))
     }
 
-    pub(super) fn deliver_once(
+    fn deliver_once(
         &self,
         f: &Facts,
         here: HereEnv,

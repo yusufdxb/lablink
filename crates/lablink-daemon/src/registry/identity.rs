@@ -1,8 +1,368 @@
-//! SSH host-key verification, key proofs, and authentication outcome tracking.
+//! Matching sightings to devices and the identity state that follows.
 
 use super::*;
 
 impl Registry {
+    /// Classify and apply one sighting. `allow_switch` names a device whose
+    /// current address is known to be failing right now (monitor failover), so
+    /// a matching sighting may move it even before hysteresis marks it offline.
+    pub fn observe(
+        &mut self,
+        obs: &Observation,
+        source: &str,
+        allow_switch: Option<&str>,
+        now: u64,
+    ) -> Vec<String> {
+        let mut wake = Vec::new();
+        let Some(ip) = obs.ip else { return wake };
+        if !usable_address(ip) || self.is_local_address(ip) {
+            return wake; // link-local v6 needs a scope id; our own addresses are not peers
+        }
+        // An mDNS/DNS answer (anyone on the network can send one) must not
+        // point LabLink's probes at the Internet: a public address is
+        // followed only when it is inside a configured network or attached.
+        if matches!(source, "mdns" | "dns")
+            && !private_address(ip)
+            && self.allowlist.network_for(ip).is_none()
+            && !self.is_attached_ip(ip)
+        {
+            tracing::debug!(%ip, source, "ignoring a name answer pointing outside the lab networks");
+            return wake;
+        }
+        // Same address, different link-layer address: possibly a different
+        // machine now answers there. Re-verify the host key before trusting it.
+        if let Some(mac) = &obs.mac {
+            let changed: Vec<String> = self
+                .devices
+                .values()
+                .filter(|d| {
+                    // A re-check that is due anyway does not cover this: until
+                    // it succeeds a verified device would stay verified, and
+                    // it trusts the address it had.
+                    d.rec.current_ip == Some(ip)
+                        && (!d.identity_recheck || d.identity == IdentityState::Verified)
+                        && self.site_engaged(&d.site)
+                })
+                .filter(|d| {
+                    let known: BTreeSet<String> = d
+                        .cfg
+                        .normalized_macs()
+                        .into_iter()
+                        .chain(d.rec.learned_macs.iter().cloned())
+                        .collect();
+                    !known.is_empty() && !known.contains(mac)
+                })
+                .map(|d| d.id.clone())
+                .collect();
+            for n in changed {
+                let d = self.devices.get_mut(&n).unwrap();
+                d.identity_recheck = true;
+                // Another machine may hold the address now: the device is
+                // not shown as verified until the host proves the pin again.
+                if d.identity == IdentityState::Verified {
+                    d.identity = IdentityState::Unknown;
+                    d.identity_ip = None;
+                }
+                self.event(
+                    Some(&n),
+                    "mac_changed",
+                    format!(
+                        "{ip} now answers with link-layer address {mac}; re-verifying identity"
+                    ),
+                );
+                wake.push(n);
+            }
+        }
+        self.note_key_sightings(obs, now);
+        let mut known = self.known_identities(ip);
+        if let Some(n) = allow_switch.filter(|n| {
+            self.devices
+                .get(*n)
+                .is_some_and(|d| d.remote_ip() == Some(ip))
+        }) {
+            known.retain(|k| k.name == n);
+        }
+        let outcome = classify(obs, &known);
+        match outcome {
+            MatchOutcome::Matched {
+                device,
+                signal,
+                verified,
+            } => {
+                self.attach(
+                    &device,
+                    ip,
+                    obs,
+                    source,
+                    signal,
+                    verified,
+                    allow_switch == Some(device.as_str()),
+                    now,
+                    &mut wake,
+                );
+                if self.discovered.remove(&ip).is_some() {
+                    self.removed_discovered.insert(ip);
+                }
+            }
+            MatchOutcome::Provisional { device } => {
+                let d = &self.devices[&device];
+                let is_current = d.rec.current_ip == Some(ip);
+                // Same host as before unless the link-layer address changed.
+                let recorded_mac = d
+                    .rec
+                    .addresses
+                    .iter()
+                    .find(|a| a.ip == ip)
+                    .and_then(|a| a.mac.clone());
+                let mac_changed = matches!((&recorded_mac, &obs.mac), (Some(a), Some(b)) if a != b);
+                // Released because another host key answered there: that host
+                // stays a discovery result until the device proves otherwise.
+                let lost = d
+                    .released
+                    .get(&ip)
+                    .is_some_and(|&t| now.saturating_sub(t) < RELEASED_RECHECK_MS);
+                if is_current || allow_switch == Some(device.as_str()) {
+                    self.attach(
+                        &device,
+                        ip,
+                        obs,
+                        source,
+                        Signal::HistoricalIp,
+                        false,
+                        allow_switch == Some(device.as_str()),
+                        now,
+                        &mut wake,
+                    );
+                } else if !mac_changed && !lost {
+                    let site = self.devices[&device].site.clone();
+                    let network_name = self.network_name_for(Some(&site), ip);
+                    let iface = self.ifname(ip);
+                    let d = self.devices.get_mut(&device).unwrap();
+                    touch_address(
+                        &mut d.rec,
+                        ip,
+                        source,
+                        obs.mac.clone(),
+                        network_name,
+                        iface,
+                        now,
+                    );
+                    if self.discovered.remove(&ip).is_some() {
+                        self.removed_discovered.insert(ip);
+                    }
+                } else {
+                    self.upsert_discovered(
+                        obs,
+                        source,
+                        Some(if mac_changed {
+                            format!("previously used by {device} (link-layer address changed)")
+                        } else {
+                            format!("previously used by {device} (different host key)")
+                        }),
+                        now,
+                    );
+                }
+            }
+            MatchOutcome::Mismatch { device, signal } => {
+                let pins: Vec<String> = self.devices[&device]
+                    .pinned_fingerprints()
+                    .into_iter()
+                    .collect();
+                let presented: Vec<&str> = obs
+                    .host_keys
+                    .iter()
+                    .map(|k| k.fingerprint.as_str())
+                    .collect();
+                let detail = format!(
+                    "SECURITY: host at {ip} matches '{device}' by {} but presented host key [{}], pinned [{}]",
+                    signal.as_str(),
+                    presented.join(", "),
+                    pins.join(", ")
+                );
+                self.set_identity(&device, IdentityState::Mismatch, Some(signal), ip, detail);
+                self.upsert_discovered(
+                    obs,
+                    source,
+                    Some(format!("host key mismatch for {device}")),
+                    now,
+                );
+            }
+            MatchOutcome::IpReused { previous_owner } => {
+                if self.devices[&previous_owner].rec.current_ip == Some(ip) {
+                    self.release_ip(
+                        &previous_owner,
+                        format!("{ip} was reassigned to a host with a different key"),
+                    );
+                    wake.push(previous_owner.clone());
+                }
+                self.upsert_discovered(
+                    obs,
+                    source,
+                    Some(format!("previously used by {previous_owner}")),
+                    now,
+                );
+            }
+            MatchOutcome::Ambiguous { candidates, reason } => {
+                let note = (ip, reason.clone());
+                if !self.noted_ambiguity.contains(&note)
+                    && self.noted_ambiguity.len() >= MAX_AMBIGUITY_NOTES
+                {
+                    self.noted_ambiguity.clear();
+                }
+                if self.noted_ambiguity.insert(note) {
+                    self.event(
+                        None,
+                        "ambiguous",
+                        format!(
+                            "{ip}: cannot attribute to one device ({}): {reason}",
+                            candidates.join(", ")
+                        ),
+                    );
+                }
+                self.upsert_discovered(obs, source, Some(format!("ambiguous: {reason}")), now);
+            }
+            MatchOutcome::Unknown => {
+                if self.allowlist.contains(ip)
+                    || self.cfg.daemon.passive_unlisted
+                    || matches!(source, "scan" | "keyscan")
+                {
+                    self.upsert_discovered(obs, source, None, now);
+                }
+            }
+        }
+        wake
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attach(
+        &mut self,
+        name: &str,
+        ip: IpAddr,
+        obs: &Observation,
+        source: &str,
+        signal: Signal,
+        verified: bool,
+        allow_switch: bool,
+        now: u64,
+        wake: &mut Vec<String>,
+    ) {
+        let site = self.devices.get(name).map(|d| d.site.clone());
+        let network_name = self.network_name_for(site.as_deref(), ip);
+        let iface = self.ifname(ip);
+        if verified {
+            self.fill_pin_blobs(name, &obs.host_keys, now);
+        }
+        let d = self.devices.get_mut(name).unwrap();
+        let is_current = d.rec.current_ip == Some(ip);
+        let new_address = !d.rec.addresses.iter().any(|a| a.ip == ip);
+        touch_address(
+            &mut d.rec,
+            ip,
+            source,
+            obs.mac.clone(),
+            network_name,
+            iface,
+            now,
+        );
+        if verified && source == "mdns" {
+            for n in &obs.names {
+                d.rec.mdns_names.insert(normalize_hostname(n));
+            }
+        }
+        if is_current {
+            // A sighting with the pinned key re-checks the identity (with a
+            // possession proof); it never sets Verified by itself.
+            if verified && !(d.identity == IdentityState::Verified && d.identity_ip == Some(ip)) {
+                d.identity_recheck = true;
+                wake.push(name.to_string());
+            }
+            return;
+        }
+        // Keep a healthy current address (multi-homed devices). Move when the
+        // caller saw it fail, or when a strong sighting arrives while the
+        // current address has started failing. A pinned device verified at
+        // its current address is never moved by an unverified name or MAC
+        // sighting (both are forgeable) on a single missed probe, and a
+        // key-verified sighting always replaces an address whose identity is
+        // not verified (e.g. a stranger answering ping at an old address).
+        let strong = verified || matches!(signal, Signal::Mac | Signal::Hostname);
+        let current_failing = d.net.consecutive_failures > 0;
+        let current_verified =
+            d.identity == IdentityState::Verified && d.identity_ip == d.rec.current_ip;
+        let pinned_and_verified = current_verified && !d.pinned_fingerprints().is_empty();
+        let strong_move = strong && current_failing && (verified || !pinned_and_verified);
+        let displaces_unverified = verified && !current_verified;
+        if d.healthy() && !allow_switch && !strong_move && !displaces_unverified {
+            if new_address {
+                let cur = d.rec.current_ip.map(|c| c.to_string()).unwrap_or_default();
+                self.event(Some(name), "address_seen", format!("also seen at {ip} via {source} (matched by {}); keeping {cur} while it is healthy", signal.as_str()));
+                self.mark(name);
+            }
+            return;
+        }
+        let old = d.rec.current_ip.replace(ip);
+        d.reset_runtime_for_new_ip();
+        if signal == Signal::Hostname {
+            d.attributed_names = obs.names.clone();
+        }
+        let msg = match old {
+            Some(o) => format!(
+                "IP changed {o} -> {ip} (matched by {} via {source})",
+                signal.as_str()
+            ),
+            None => format!(
+                "located at {ip} (matched by {} via {source})",
+                signal.as_str()
+            ),
+        };
+        self.event(
+            Some(name),
+            if old.is_some() {
+                "ip_changed"
+            } else {
+                "located"
+            },
+            msg,
+        );
+        self.mark(name);
+        self.urgent = true;
+        wake.push(name.to_string());
+        // Nobody else at this site may keep claiming this address.
+        let d_site = self.devices[name].site.clone();
+        let others: Vec<String> = self
+            .devices
+            .values()
+            .filter(|o| o.id != name && o.rec.current_ip == Some(ip) && o.site == d_site)
+            .map(|o| o.id.clone())
+            .collect();
+        for o in others {
+            self.release_ip(&o, format!("{ip} now belongs to '{name}'"));
+            wake.push(o);
+        }
+    }
+
+    /// Identities to match sightings against: devices of engaged sites only,
+    /// so an address reused at another site is never attributed to an AWAY
+    /// site's device. A tailnet's machines are matched only at that
+    /// tailnet's addresses, so the same machine (same host key) on two
+    /// networks is two devices, never an ambiguity.
+    pub(super) fn known_identities(&self, ip: IpAddr) -> Vec<KnownIdentity> {
+        let scope = lablink_core::tailnet::unscoped(ip).map(|(s, _)| s);
+        self.devices
+            .values()
+            .filter(|d| {
+                self.site_engaged(&d.site)
+                    || d.remote_ip() == Some(ip)
+                    || self.remote_address(d) == Some(ip)
+            })
+            .filter(|d| match scope {
+                Some(s) => lablink_core::tailnet::scope(&d.site) == s || d.remote_ip() == Some(ip),
+                None => !self.is_tailnet(&d.site),
+            })
+            .map(Device::known_identity)
+            .collect()
+    }
+
     // ------------------------------------------------------------ identity --
 
     pub(super) fn set_identity(
@@ -43,39 +403,6 @@ impl Registry {
             self.event(Some(name), kind, detail);
             self.mark(name);
             self.urgent = true;
-        }
-    }
-
-    pub(super) fn fill_pin_blobs(&mut self, name: &str, keys: &[HostKey], now: u64) {
-        let Some(d) = self.devices.get_mut(name) else {
-            return;
-        };
-        let mut changed = false;
-        for k in keys {
-            if let Some(p) = d
-                .rec
-                .pinned
-                .iter_mut()
-                .find(|p| p.fingerprint == k.fingerprint)
-            {
-                if p.public_key.is_none() && k.public_key.is_some() {
-                    p.public_key = k.public_key.clone();
-                    changed = true;
-                }
-            } else if d.cfg.host_key_fingerprints.contains(&k.fingerprint) {
-                d.rec.pinned.push(PinnedKey {
-                    key_type: k.key_type.clone(),
-                    fingerprint: k.fingerprint.clone(),
-                    public_key: k.public_key.clone(),
-                    source: "config".into(),
-                    pinned_at_ms: now,
-                });
-                changed = true;
-            }
-        }
-        if changed {
-            self.known_hosts_dirty = true;
-            self.mark(name);
         }
     }
 
@@ -130,486 +457,4 @@ impl Registry {
         self.urgent = true;
         true
     }
-
-    /// Apply a host-key scan of `name`'s current address.
-    /// Returns devices whose monitors should run now.
-    pub fn apply_keys(
-        &mut self,
-        name: &str,
-        ip: IpAddr,
-        scanned: Result<Vec<HostKey>, String>,
-        user_known: &UserKnown,
-        now: u64,
-    ) -> Vec<String> {
-        let mut wake = Vec::new();
-        let Some(d) = self.devices.get_mut(name) else {
-            return wake;
-        };
-        d.last_identity_check_ms = now;
-        d.port_opened = false;
-        d.identity_recheck = false;
-        if d.rec.current_ip != Some(ip) {
-            return wake;
-        }
-        let proven_here = d.identity == IdentityState::Verified
-            && d.identity_ip == Some(ip)
-            && d.key_proof_due.is_none();
-        let keys = match scanned {
-            Ok(k) => k,
-            Err(e) => {
-                d.last_error = Some(format!("host key scan failed: {e}"));
-                tracing::debug!(device = name, %ip, error = %e, "host key scan failed");
-                return wake;
-            }
-        };
-        d.observed_keys = keys.clone();
-        let names = d.attributed_names.clone();
-        let obs = Observation {
-            ip: Some(ip),
-            mac: self.neighbor_mac(ip),
-            names,
-            host_keys: keys.clone(),
-        };
-        if self.is_tailnet(&self.devices[name].site) {
-            self.pin_from_same_machine(name, &keys, now);
-        }
-        let own = &self.devices[name];
-        let known = if own.on_tailnet() || self.reached_remotely(own) {
-            // Its tailnet, or the gateway in it, named this machine. Other
-            // sites' devices may share the key or the address.
-            vec![own.known_identity()]
-        } else {
-            self.known_identities(ip)
-        };
-        let outcome = classify(&obs, &known);
-        tracing::debug!(device = name, %ip, ?outcome, "identity classification");
-        let fps = || {
-            keys.iter()
-                .map(|k| k.fingerprint.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        match outcome {
-            MatchOutcome::Matched {
-                device,
-                verified: true,
-                ..
-            } if device == name => {
-                self.fill_pin_blobs(name, &keys, now);
-                if !proven_here {
-                    // Matching a pin is not enough at a new address: the
-                    // monitor asks the host to prove it holds the key.
-                    self.devices.get_mut(name).unwrap().key_proof_due = Some(ip);
-                    return wake;
-                }
-                if let Some(mac) = obs.mac.as_deref() {
-                    self.learn_mac(name, mac);
-                }
-                let fp = keys.iter().find(|k| {
-                    self.devices[name]
-                        .pinned_fingerprints()
-                        .contains(&k.fingerprint)
-                });
-                let detail = format!(
-                    "SSH fingerprint verified at {ip} ({})",
-                    fp.map(|k| k.fingerprint.as_str()).unwrap_or("?")
-                );
-                self.set_identity(
-                    name,
-                    IdentityState::Verified,
-                    Some(Signal::Fingerprint),
-                    ip,
-                    detail,
-                );
-            }
-            MatchOutcome::Matched {
-                device: other,
-                verified: true,
-                ..
-            } => {
-                // The host at this address is a different known device.
-                self.release_ip(
-                    name,
-                    format!("{ip} now answers with the host key of '{other}'"),
-                );
-                wake.extend(self.observe(&obs, "keyscan", Some(&other), now));
-                wake.push(name.to_string());
-            }
-            MatchOutcome::Mismatch { device, signal } if device == name => {
-                let pins: Vec<String> = self.devices[name]
-                    .pinned_fingerprints()
-                    .into_iter()
-                    .collect();
-                let detail = format!(
-                    "SECURITY: SSH host key mismatch at {ip} (matched by {}): presented [{}], pinned [{}]. Not accepted automatically; verify the machine, then run `lablink trust {name} --replace`",
-                    signal.as_str(),
-                    fps(),
-                    pins.join(", ")
-                );
-                self.set_identity(name, IdentityState::Mismatch, Some(signal), ip, detail);
-                if keys.len() < 3 {
-                    // Maybe a cut-short scan, against a pin without a key
-                    // type: still a mismatch, but looked at again soon.
-                    let id_interval = self.cfg.daemon.identity_check_interval_s * 1000;
-                    let soon = id_interval.min(PARTIAL_KEYSCAN_RECHECK_MS);
-                    self.devices.get_mut(name).unwrap().last_identity_check_ms =
-                        now.saturating_sub(id_interval).saturating_add(soon);
-                }
-            }
-            MatchOutcome::IpReused { previous_owner } if previous_owner == name => {
-                self.release_ip(
-                    name,
-                    format!(
-                        "{ip} was reassigned: it now answers with an unknown host key [{}]",
-                        fps()
-                    ),
-                );
-                self.upsert_discovered(
-                    &obs,
-                    "keyscan",
-                    Some(format!("previously used by {name}")),
-                    now,
-                );
-                wake.push(name.to_string());
-            }
-            MatchOutcome::Matched {
-                device,
-                verified: false,
-                signal,
-            } if device == name => {
-                self.trust_from_user_known_hosts(name, ip, &keys, user_known, Some(signal), now);
-            }
-            MatchOutcome::Provisional { device } if device == name => {
-                self.trust_from_user_known_hosts(
-                    name,
-                    ip,
-                    &keys,
-                    user_known,
-                    Some(Signal::HistoricalIp),
-                    now,
-                );
-            }
-            other => {
-                let detail = format!("identity at {ip} is ambiguous: {other:?}");
-                self.devices.get_mut(name).unwrap().last_error = Some(detail.clone());
-                self.set_identity(name, IdentityState::Unverified, None, ip, detail);
-            }
-        }
-        wake
-    }
-
-    pub(super) fn trust_from_user_known_hosts(
-        &mut self,
-        name: &str,
-        ip: IpAddr,
-        keys: &[HostKey],
-        user_known: &UserKnown,
-        signal: Option<Signal>,
-        now: u64,
-    ) {
-        // A pinned device is verified by its pins only. Here the host showed
-        // no key of a pinned type: not a mismatch, not a match. Look again
-        // soon instead of waiting for the next regular check.
-        let pins = self.devices[name].pinned_fingerprints();
-        if !pins.is_empty() {
-            let types = |it: &mut dyn Iterator<Item = &String>| {
-                let v: BTreeSet<&String> = it.collect();
-                v.into_iter()
-                    .map(|s| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let offered = types(&mut keys.iter().map(|k| &k.key_type));
-            let d = &self.devices[name];
-            let pinned = types(&mut d.rec.pinned.iter().map(|p| &p.key_type));
-            let detail = if keys.is_empty() {
-                format!("{ip} offered no host key; pinned key not proven")
-            } else {
-                format!("{ip} offered only host key types that are not pinned ({offered}; pinned: {pinned}); not accepted, checking again")
-            };
-            let id_interval = self.cfg.daemon.identity_check_interval_s * 1000;
-            let soon = id_interval.min(PARTIAL_KEYSCAN_RECHECK_MS);
-            self.devices.get_mut(name).unwrap().last_identity_check_ms =
-                now.saturating_sub(id_interval).saturating_add(soon);
-            self.set_identity(name, IdentityState::Unverified, signal, ip, detail);
-            return;
-        }
-        // Entries keyed by the device's configured names always count. Entries
-        // keyed by the bare IP count only when the user tied this address to
-        // the device: a configured static IP, or adopting the device at this
-        // address (recently). MAC and mDNS/DNS answers do not count: anyone on
-        // the network can forge them and point the device at a host whose key
-        // the user once accepted for an unrelated reason.
-        // With several sites, the same private address (and the same bare
-        // name) can be a different machine at each: an entry the user
-        // accepted at another site would be imported here. Only an address
-        // in a network of this device's site alone can vouch for it.
-        let shared = if self.is_tailnet(&self.devices[name].site) {
-            None // its scoped address names one machine of one network
-        } else {
-            self.address_shared_with(&self.devices[name].site, ip)
-        };
-        if let Some(other) = shared {
-            let detail = format!(
-                "host key at {ip} is not pinned; ~/.ssh/known_hosts is not consulted because {ip} may be a machine of site '{other}' too; verify it, then run `lablink trust {name} --fingerprint SHA256:...`"
-            );
-            self.set_identity(name, IdentityState::Unverified, signal, ip, detail);
-            return;
-        }
-        let d = &self.devices[name];
-        let recently_adopted = d
-            .rec
-            .addresses
-            .iter()
-            .find(|a| a.ip == ip)
-            .is_some_and(|a| {
-                a.last_adopted_ms > 0
-                    && now.saturating_sub(a.last_adopted_ms) <= NAME_EVIDENCE_TTL_MS
-            });
-        let ip_evidence = d.cfg.expected_ip_addrs().contains(&ip) || recently_adopted;
-        let trusted: Vec<&HostKey> = keys
-            .iter()
-            .filter(|k| {
-                user_known
-                    .by_name
-                    .iter()
-                    .any(|u| u.fingerprint == k.fingerprint)
-                    || (ip_evidence
-                        && user_known
-                            .by_ip
-                            .iter()
-                            .any(|u| u.fingerprint == k.fingerprint))
-            })
-            .collect();
-        if trusted.is_empty() {
-            let detail = format!(
-                "host key at {ip} is not pinned and not in ~/.ssh/known_hosts ({}); verify it, then run `lablink trust {name} --fingerprint SHA256:...`",
-                keys.first().map(|k| k.fingerprint.as_str()).unwrap_or("?")
-            );
-            self.set_identity(name, IdentityState::Unverified, signal, ip, detail);
-            return;
-        }
-        let d = self.devices.get_mut(name).unwrap();
-        for k in &trusted {
-            if !d.rec.pinned.iter().any(|p| p.fingerprint == k.fingerprint) {
-                d.rec.pinned.push(PinnedKey {
-                    key_type: k.key_type.clone(),
-                    fingerprint: k.fingerprint.clone(),
-                    public_key: k.public_key.clone(),
-                    source: "user_known_hosts".into(),
-                    pinned_at_ms: now,
-                });
-            }
-        }
-        self.known_hosts_dirty = true;
-        let fp = trusted[0].fingerprint.clone();
-        self.event(
-            Some(name),
-            "key_pinned",
-            format!("pinned host key {fp} (already trusted in ~/.ssh/known_hosts)"),
-        );
-        self.devices.get_mut(name).unwrap().key_proof_due = Some(ip);
-        self.mark(name);
-        self.urgent = true;
-    }
-
-    /// Another site (by id) where `ip` could also be a machine: any other
-    /// site when `ip` is not in one of `site`'s networks, else one whose
-    /// networks contain `ip` too. `None` with a single site.
-    pub(super) fn address_shared_with(&self, site: &str, ip: IpAddr) -> Option<String> {
-        let contains = |s: &lablink_core::config::SiteConfig| {
-            s.networks
-                .iter()
-                .any(|n| lablink_core::net::parse_cidr(&n.cidr).is_ok_and(|c| c.contains(&ip)))
-        };
-        let own = self
-            .cfg
-            .sites
-            .iter()
-            .find(|s| s.id.eq_ignore_ascii_case(site))
-            .is_some_and(contains);
-        self.cfg
-            .sites
-            .iter()
-            .filter(|s| !s.id.eq_ignore_ascii_case(site))
-            .find(|s| !own || contains(s))
-            .map(|s| s.id.clone())
-    }
-
-    /// The target for a pending host-key possession proof (same addressing
-    /// and pinned options as `lablink ssh`, through a gateway if any).
-    pub fn key_proof_target(&self, name: &str) -> Option<(IpAddr, Target)> {
-        let d = self.devices.get(name)?;
-        let ip = d.key_proof_due.filter(|ip| d.rec.current_ip == Some(*ip))?;
-        // A device in MISMATCH is asked too: the proof offers no
-        // credentials, and it is how the genuine machine clears the stop
-        // when it returns with the pinned key.
-        let mut r = self
-            .resolve_inner(name, d.username(), true, true, false)
-            .ok()?;
-        r.identity = IdentityState::Unknown;
-        let t = Target::from_resolve(&r).ok()?;
-        t.host_key_alias.is_some().then_some((ip, t))
-    }
-
-    /// A proof was due but cannot run now (for example the gateway is
-    /// down): wait for the next identity interval instead of scanning
-    /// the host's keys again at every check.
-    pub fn key_proof_unavailable(&mut self, name: &str, now: u64) {
-        if let Some(d) = self.devices.get_mut(name) {
-            if d.key_proof_due.take().is_some() {
-                d.last_identity_check_ms = now;
-            }
-        }
-    }
-
-    /// Apply a host-key possession proof (see [`Device::key_proof_due`]).
-    pub fn apply_key_proof(&mut self, name: &str, ip: IpAddr, proof: &KeyProof, now: u64) {
-        let mac = self.neighbor_mac(ip);
-        let Some(d) = self.devices.get_mut(name) else {
-            return;
-        };
-        if d.key_proof_due != Some(ip) || d.rec.current_ip != Some(ip) {
-            return;
-        }
-        d.key_proof_due = None;
-        d.last_identity_check_ms = now;
-        let pins = d
-            .pinned_fingerprints()
-            .into_iter()
-            .collect::<Vec<_>>()
-            .join(", ");
-        match proof {
-            KeyProof::Proven => {
-                d.proven_ms = now;
-                self.sites_stale = true;
-                if let Some(mac) = mac.as_deref() {
-                    self.learn_mac(name, mac);
-                }
-                self.set_identity(
-                    name,
-                    IdentityState::Verified,
-                    Some(Signal::Fingerprint),
-                    ip,
-                    format!("SSH fingerprint verified at {ip} ({pins}); the host proved it holds the key"),
-                );
-            }
-            KeyProof::Refused(why) => {
-                let detail = format!(
-                    "SECURITY: {ip} showed the pinned host key of '{name}' to a scan, but in the possession proof {why}: another machine may be replaying the key. Not accepted; check the device, then `lablink status {name}`"
-                );
-                self.set_identity(
-                    name,
-                    IdentityState::Mismatch,
-                    Some(Signal::Fingerprint),
-                    ip,
-                    detail,
-                );
-            }
-            KeyProof::Inconclusive(why) => {
-                let detail = format!(
-                    "host key at {ip} matches the pin, but the host has not proved it holds the key yet ({why}); trying again shortly"
-                );
-                // Often a passing local or network failure: a verified device
-                // (maybe a gateway) must not stay unusable for a whole
-                // identity interval because of one.
-                let id_interval = self.cfg.daemon.identity_check_interval_s * 1000;
-                let soon = id_interval.min(PARTIAL_KEYSCAN_RECHECK_MS);
-                let d = self.devices.get_mut(name).unwrap();
-                d.last_identity_check_ms = now.saturating_sub(id_interval).saturating_add(soon);
-                d.last_error = Some(detail.clone());
-                self.set_identity(
-                    name,
-                    IdentityState::Unverified,
-                    Some(Signal::Fingerprint),
-                    ip,
-                    detail,
-                );
-            }
-        }
-    }
-
-    /// Apply a login check result.
-    pub fn apply_auth(
-        &mut self,
-        name: &str,
-        ip: IpAddr,
-        username: Option<&str>,
-        outcome: &AuthOutcome,
-        now: u64,
-    ) {
-        let Some(d) = self.devices.get_mut(name) else {
-            return;
-        };
-        d.last_auth_check_ms = now;
-        d.auth_ip = Some(ip);
-        d.port_opened = false;
-        d.auth_recheck = false;
-        let old = d.auth;
-        let who = username.unwrap_or("(ssh config default)");
-        let (new, msg) = match outcome {
-            AuthOutcome::Ok { hostname } => {
-                if let Some(u) = username {
-                    d.rec.active_username = Some(u.to_string());
-                }
-                if let Some(h) = hostname {
-                    let n = normalize_hostname(h);
-                    if lablink_core::config::valid_hostname(&n) && d.rec.learned_hostnames.insert(n)
-                    {
-                        self.dirty_devices.insert(name.to_string());
-                    }
-                }
-                (AuthState::Ok, format!("SSH authenticated as {who}"))
-            }
-            AuthOutcome::Rejected { detail, .. } => (
-                AuthState::Failed,
-                format!("SSH login as {who} failed: {detail}"),
-            ),
-            AuthOutcome::Error(e) => (
-                AuthState::Unavailable,
-                format!("SSH login check failed: {e}"),
-            ),
-            AuthOutcome::HostKeyChanged => (
-                AuthState::Unavailable,
-                "SSH login refused: the server presented a host key that does not match the pin; re-verifying its identity now".to_string(),
-            ),
-        };
-        let d = self.devices.get_mut(name).unwrap();
-        if matches!(outcome, AuthOutcome::HostKeyChanged) {
-            // Do not wait for the periodic identity check: the next round
-            // scans the host key and reports a MISMATCH if it changed.
-            d.identity_recheck = true;
-        }
-        d.auth = new;
-        if new != AuthState::Ok {
-            d.last_error = Some(msg.clone());
-        } else if d.identity != IdentityState::Mismatch {
-            // A working login supersedes any earlier login failure text.
-            d.last_error = None;
-        }
-        if old != new {
-            let kind = if new == AuthState::Ok {
-                "auth_ok"
-            } else {
-                "auth_failed"
-            };
-            self.event(Some(name), kind, msg);
-            self.mark(name);
-        }
-    }
-}
-
-/// The HostKeyAlias LabLink uses for a pinned device.
-pub fn host_key_alias(site: &str, name: &str) -> String {
-    format!("{ALIAS_PREFIX}{site}.{name}")
-}
-
-pub(super) fn key_views(keys: &[HostKey]) -> Vec<KeyView> {
-    keys.iter()
-        .map(|k| KeyView {
-            key_type: k.key_type.clone(),
-            fingerprint: k.fingerprint.clone(),
-            source: None,
-        })
-        .collect()
 }

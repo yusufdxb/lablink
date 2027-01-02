@@ -279,6 +279,7 @@ impl Engine<'_> {
 }
 
 mod actions;
+mod attempt;
 mod connect;
 mod diagnostics;
 mod judge;
