@@ -57,7 +57,7 @@ impl SiteState {
 }
 
 /// How sure the active-site decision is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Confidence {
     #[default]
@@ -77,15 +77,6 @@ impl Confidence {
             Confidence::Medium => "medium",
             Confidence::High => "high",
             Confidence::Manual => "manual",
-        }
-    }
-    fn rank(self) -> u8 {
-        match self {
-            Confidence::None => 0,
-            Confidence::Low => 1,
-            Confidence::Medium => 2,
-            Confidence::High => 3,
-            Confidence::Manual => 4,
         }
     }
 }
@@ -423,7 +414,7 @@ impl Decision {
         self.state == SiteState::Active
             && match self.selected_by {
                 SelectedBy::Manual | SelectedBy::OnlySite => true,
-                SelectedBy::Auto => self.confidence.rank() >= Confidence::Medium.rank(),
+                SelectedBy::Auto => self.confidence >= Confidence::Medium,
             }
     }
 
@@ -498,7 +489,7 @@ pub fn decide(sites: &[SiteConfig], assessments: &[Assessment], mode: &SiteMode)
             contested: false,
         }];
     }
-    let key = |a: &Assessment| (a.confidence.rank(), a.score);
+    let key = |a: &Assessment| (a.confidence, a.score);
     let best = sites
         .iter()
         .zip(assessments)

@@ -5,6 +5,7 @@
 //! sighting, discovery, settings change). A woken monitor never runs more than
 //! once per [`MIN_GAP`], so an event storm cannot turn into a probe storm.
 
+use crate::discovery::resolve_usable;
 use crate::metrics::inc;
 use crate::probe::AuthOutcome;
 use crate::registry::{CheckPlan, ProbeReport};
@@ -248,22 +249,7 @@ pub async fn check_device(state: &State, name: &str) {
     if !plan.hostnames_to_resolve.is_empty() {
         state.reg().note_resolved(name, now);
         for h in plan.hostnames_to_resolve.clone() {
-            inc(&state.metrics.resolves);
-            let ips = state
-                .prober
-                .resolve(h.clone(), Duration::from_secs(2))
-                .await;
-            let mut ips: Vec<IpAddr> = ips
-                .into_iter()
-                .filter(|ip| crate::registry::usable_address(*ip))
-                .collect();
-            // Prefer addresses on directly attached networks (mDNS caches can
-            // still offer a link this host is no longer on), then IPv4.
-            {
-                let reg = state.reg();
-                ips.sort_by_key(|ip| (!reg.is_attached_ip(*ip), !ip.is_ipv4()));
-            }
-            for ip in ips {
+            for ip in resolve_usable(state, &h).await {
                 let src = if h
                     .trim_end_matches('.')
                     .to_ascii_lowercase()

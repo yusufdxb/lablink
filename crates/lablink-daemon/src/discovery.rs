@@ -78,10 +78,35 @@ fn stage(stages: &mut Vec<StageReport>, name: &str, result: &str, detail: String
 }
 
 /// Validate a one-time scan request without running it.
-pub fn check_one_time(state: &State, cidr: &str) -> Result<ipnet::Ipv4Net, ScanRefusal> {
-    let reg = state.reg();
+/// A refusal is logged and recorded as an event.
+pub fn check_one_time(state: &State, cidr: &str) -> Result<ipnet::Ipv4Net, ApiError> {
+    let mut reg = state.reg();
     let prefixes = reg.local_prefixes();
-    reg.allowlist.check_one_time_scan(cidr, &prefixes)
+    let checked = reg.allowlist.check_one_time_scan(cidr, &prefixes);
+    checked.map_err(|refusal| {
+        tracing::warn!(%cidr, reason = %refusal, "one-time active scan refused");
+        reg.event(
+            None,
+            "scan_refused",
+            format!("one-time scan of {cidr} refused: {refusal}"),
+        );
+        ApiError::new(ErrorCode::Refused, refusal.to_string())
+    })
+}
+
+/// The addresses of `host` a device can have. Those on directly attached
+/// networks first (mDNS caches can still offer a link this host is no longer
+/// on), then IPv4.
+pub async fn resolve_usable(state: &State, host: &str) -> Vec<IpAddr> {
+    inc(&state.metrics.resolves);
+    let mut ips = state
+        .prober
+        .resolve(host.to_string(), Duration::from_secs(2))
+        .await;
+    ips.retain(|ip| crate::registry::usable_address(*ip));
+    let reg = state.reg();
+    ips.sort_by_key(|ip| (!reg.is_attached_ip(*ip), !ip.is_ipv4()));
+    ips
 }
 
 pub async fn run_discovery(
@@ -141,21 +166,7 @@ pub async fn run_discovery(
     }
 
     // One-time scans are validated before anything else runs.
-    let one_time = match scan_cidr {
-        Some(c) => match check_one_time(state, c) {
-            Ok(v4) => Some(v4),
-            Err(refusal) => {
-                tracing::warn!(cidr = c, reason = %refusal, "one-time active scan refused");
-                state.reg().event(
-                    None,
-                    "scan_refused",
-                    format!("one-time scan of {c} refused: {refusal}"),
-                );
-                return Err(ApiError::new(ErrorCode::Refused, refusal.to_string()));
-            }
-        },
-        None => None,
-    };
+    let one_time = scan_cidr.map(|c| check_one_time(state, c)).transpose()?;
 
     // Stage 1: wake monitors of known devices (they probe cached and static addresses).
     let t = Instant::now();
@@ -215,22 +226,8 @@ pub async fn run_discovery(
         let total = list.len();
         let mut found = 0;
         for (dev, h) in list {
-            inc(&state.metrics.resolves);
-            let ips = state
-                .prober
-                .resolve(h.clone(), Duration::from_secs(2))
-                .await;
+            let ips = resolve_usable(state, &h).await;
             let now = now_ms();
-            let mut ips: Vec<IpAddr> = ips
-                .into_iter()
-                .filter(|ip| crate::registry::usable_address(*ip))
-                .collect();
-            // Prefer addresses on directly attached networks (mDNS caches can
-            // still offer a link this host is no longer on), then IPv4.
-            {
-                let reg = state.reg();
-                ips.sort_by_key(|ip| (!reg.is_attached_ip(*ip), !ip.is_ipv4()));
-            }
             for ip in ips {
                 found += 1;
                 let obs = Observation {

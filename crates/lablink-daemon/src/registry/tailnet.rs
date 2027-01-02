@@ -397,7 +397,7 @@ impl Registry {
                     if away {
                         // Not looked at any more: nothing stale stays shown.
                         for o in &behind {
-                            park(self.devices.get_mut(o).expect("exists"));
+                            self.devices.get_mut(o).expect("exists").park();
                         }
                     }
                 }

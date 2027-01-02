@@ -118,26 +118,18 @@ pub fn snapshot() -> io::Result<Snapshot> {
 
 fn event(m: &Message) -> Option<NetEvent> {
     match m.kind {
-        route::RTM_IFINFO => Some(NetEvent::Link {
-            ifindex: m.ifindex,
-            name: route::interface_name(m.ifindex),
-            up: m.flags as i32 & libc::IFF_UP != 0,
-            deleted: false,
-        })
-        .filter(|e| !matches!(e, NetEvent::Link { name: Some(n), .. } if ignored(n))),
-        route::RTM_NEWADDR | route::RTM_DELADDR => {
+        route::RTM_IFINFO | route::RTM_NEWADDR | route::RTM_DELADDR => {
             if route::interface_name(m.ifindex).is_some_and(|n| ignored(&n)) {
                 return None;
             }
-            Some(NetEvent::Address {
-                ifindex: m.ifindex,
-                addr: IpNet::new(m.local?, m.prefix?).ok()?,
-                deleted: m.kind == route::RTM_DELADDR,
-            })
+            if m.kind != route::RTM_IFINFO {
+                IpNet::new(m.local?, m.prefix?).ok()?;
+            }
+            Some(NetEvent::Changed)
         }
         route::RTM_ADD | route::RTM_DELETE | route::RTM_CHANGE => {
             if m.is_default_route() {
-                return Some(NetEvent::DefaultRoute);
+                return Some(NetEvent::Changed);
             }
             let deleted = m.kind == route::RTM_DELETE;
             // A new entry has no address until the host answers.
@@ -269,7 +261,7 @@ mod tests {
         ));
         assert_eq!(
             event(&m(route::RTM_DELETE, route::RTF_UP, "0.0.0.0")),
-            Some(NetEvent::DefaultRoute)
+            Some(NetEvent::Changed)
         );
         assert!(ignored("awdl0") && ignored("llw0") && !ignored("en0"));
     }
