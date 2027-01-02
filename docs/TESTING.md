@@ -101,7 +101,7 @@ Thresholds first: `tests/ros-transport/THRESHOLDS.md`. BIN is a directory with
 `lablink` and `lablinkd`; the images are those of `tests/ros-harness`.
 
 ```bash
-tests/ros-transport/run.py --bin BIN --old OLDER_BIN      # 28 faults and changes, about 6 minutes
+tests/ros-transport/run.py --bin BIN --old OLDER_BIN      # 30 faults and changes, about 6 minutes
 tests/ros-transport/never_relay.py --bin BIN               # `dds` and `direct` never lead to a relay, 9 cases, 7 minutes
 tests/ros-transport/perf.py --bin BIN --rmw cyclone --out latency.json    # 12 minutes, quiet computer
 tests/ros-transport/perf.py --bin BIN --part recovery --out recovery.json
