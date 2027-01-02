@@ -155,9 +155,8 @@ fn read_private(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
     let m = f.metadata()?;
-    // SAFETY: getuid has no preconditions.
     if !m.is_file()
-        || m.uid() != unsafe { libc::getuid() }
+        || m.uid() != lablink_core::paths::uid()
         || m.mode() & 0o077 != 0
         || m.len() > limit
     {
@@ -186,9 +185,8 @@ pub fn validate_identity(path: &Path) -> Result<(), String> {
     for (p, private) in [(path.to_path_buf(), true), (public_path(path), false)] {
         let m = std::fs::symlink_metadata(&p)
             .map_err(|_| "Choose an existing SSH key pair.".to_string())?;
-        // SAFETY: getuid has no preconditions.
         if !m.is_file()
-            || m.uid() != unsafe { libc::getuid() }
+            || m.uid() != lablink_core::paths::uid()
             || (private && m.mode() & 0o077 != 0)
             || m.mode() & 0o022 != 0
             || lablink_core::paths::writable_by_others(&p).is_some()
@@ -383,12 +381,12 @@ fn interactive(dir: &Path, mut cmd: Command) -> Result<bool, Progress> {
 
 pub fn run_helper(client: &Client, dir: &Path) -> Result<(), String> {
     let m = std::fs::symlink_metadata(dir).map_err(|_| "Missing onboarding session.")?;
-    // SAFETY: getuid/getpgrp/tcgetpgrp have no unsafe pointer arguments.
+    // SAFETY: getpgrp/tcgetpgrp have no unsafe pointer arguments.
     let own_terminal = unsafe {
         libc::getpgrp() == libc::tcgetpgrp(libc::STDIN_FILENO) && libc::getpgrp() == libc::getpid()
     };
     if !m.is_dir()
-        || m.uid() != unsafe { libc::getuid() }
+        || m.uid() != lablink_core::paths::uid()
         || m.mode() & 0o077 != 0
         || !dir.to_str().is_some_and(valid_ssh_identity_path)
         || !std::io::stdin().is_terminal()

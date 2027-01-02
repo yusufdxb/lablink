@@ -9,14 +9,13 @@
 //! directory is.
 
 use crate::env::valid_distro;
+use lablink_core::paths::open_lock_file;
 use lablink_core::program;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read as _;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -130,10 +129,7 @@ fn hex(data: &[u8]) -> String {
 }
 
 fn private_dir(p: &Path) -> Result<(), String> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(p)
+    lablink_core::paths::create_private_dir(p)
         .map_err(|e| format!("cannot create {}: {e}", p.display()))
 }
 
@@ -312,15 +308,9 @@ impl Home {
     /// One installation or removal at a time, whoever asks.
     fn lock(&self) -> Result<std::fs::File, String> {
         private_dir(&self.dir)?;
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(self.dir.join("lock"))
+        let f = open_lock_file(&self.dir.join("lock"))
             .map_err(|e| format!("cannot lock {}: {e}", self.dir.display()))?;
-        // SAFETY: flock on a valid descriptor owned by `f`.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if f.try_lock().is_err() {
             return Err("another LabLink window or command is changing the ROS environments; wait until it is done".into());
         }
         Ok(f)

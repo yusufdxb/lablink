@@ -40,11 +40,6 @@ fn check_peer(path: &Path, peer: Option<u32>, own: u32) -> Result<(), ClientErro
     }
 }
 
-fn own_uid() -> u32 {
-    // SAFETY: getuid has no preconditions and cannot fail.
-    unsafe { libc::getuid() }
-}
-
 /// UID of the process at the other end of a connected Unix socket.
 fn peer_uid(s: &UnixStream) -> Option<u32> {
     use std::os::fd::AsRawFd;
@@ -114,7 +109,7 @@ impl Client {
         // process of another user listening at the socket path (possible
         // when the fallback /tmp location is used) could make the CLI
         // execute programs of its choosing.
-        check_peer(&self.path, peer_uid(&stream), own_uid())?;
+        check_peer(&self.path, peer_uid(&stream), crate::paths::uid())?;
         stream
             .set_read_timeout(Some(self.timeout))
             .and_then(|_| stream.set_write_timeout(Some(self.timeout)))
@@ -179,6 +174,6 @@ mod tests {
         let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         let c = UnixStream::connect(&sock).unwrap();
         let _ = l.accept().unwrap();
-        assert_eq!(peer_uid(&c), Some(own_uid()));
+        assert_eq!(peer_uid(&c), Some(crate::paths::uid()));
     }
 }

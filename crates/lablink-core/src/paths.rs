@@ -229,7 +229,8 @@ fn is_private_group(gid: u32) -> bool {
     private_group() == Some(gid)
 }
 
-fn uid() -> u32 {
+/// The user this process runs as.
+pub fn uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { libc::getuid() }
 }
@@ -693,6 +694,29 @@ pub fn default_socket_path() -> PathBuf {
         Some(d) => d.join("lablink").join("lablinkd.sock"),
         None => default_state_dir().join("run").join("lablinkd.sock"),
     }
+}
+
+/// Create `dir` and the parents it lacks, all private: the umask of whoever
+/// comes first must not decide who can read or change LabLink's files. A
+/// directory that exists is left as it is.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// A private file that exists only to be locked, created if need be. Lock it
+/// with [`std::fs::File::try_lock`]; the kernel releases it with the file.
+pub fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path)
 }
 
 /// The OpenSSH known_hosts file LabLink maintains for pinned identities.

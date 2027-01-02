@@ -12,13 +12,14 @@ use crate::relay::{Plan, Shape, Status};
 use crate::script::QueryEnv;
 use crate::spec::{EnvSpec, KEYS, RELAY_PROFILE};
 use crate::transport::{Flow, Mode, Requested, Settings};
+use lablink_core::paths::{create_private_dir, open_lock_file};
 use lablink_core::time::now_ms;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs::TryLockError;
 use std::io::Write;
 use std::net::Ipv4Addr;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const HISTORY: usize = 100;
@@ -731,13 +732,6 @@ pub struct Store {
     root: PathBuf,
 }
 
-fn make_private(p: &Path) -> std::io::Result<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(p)
-}
-
 fn enclave(keys: &Path) -> PathBuf {
     keys.join("enclaves").join(crate::script::ENCLAVE)
 }
@@ -745,7 +739,7 @@ fn enclave(keys: &Path) -> PathBuf {
 /// As ROS looks for them in a keystore.
 fn put_keys(d: &Path, keys: &[(&str, Vec<u8>)]) -> std::io::Result<()> {
     let e = enclave(d);
-    make_private(&e)?;
+    create_private_dir(&e)?;
     keys.iter()
         .try_for_each(|(n, data)| write_private(&e.join(n), data))
 }
@@ -896,7 +890,7 @@ impl Store {
 
     pub fn save(&self, p: &Profile) -> Result<(), String> {
         let d = self.dir(&p.device)?;
-        make_private(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+        create_private_dir(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
         // What an older LabLink would misread it must not read: it would run a
         // container's relay on the computer itself, or take a connection that
         // may only call one service for one without a limit.
@@ -919,7 +913,7 @@ impl Store {
     /// verified environment itself) and return that directory.
     pub fn private_dir(&self, device: &str) -> Result<PathBuf, String> {
         let d = self.dir(device)?;
-        make_private(&d).map_err(|e| format!("cannot make {}: {e}", d.display()))?;
+        create_private_dir(&d).map_err(|e| format!("cannot make {}: {e}", d.display()))?;
         Ok(d)
     }
 
@@ -927,7 +921,7 @@ impl Store {
         let base = self.dir(device)?;
         let d = if sub.is_empty() { base } else { base.join(sub) };
         let fail = |e: std::io::Error| format!("cannot write {}: {e}", d.display());
-        make_private(&d).map_err(fail)?;
+        create_private_dir(&d).map_err(fail)?;
         if spec.relay && !sub.is_empty() {
             let from = self.dir(device)?.join(KEYS);
             let mut keys = Vec::new();
@@ -1026,7 +1020,7 @@ impl Store {
     /// trial must be the only one.
     pub fn hold_relay(&self, device: &str) -> Result<Hold, String> {
         let d = self.dir(device)?;
-        make_private(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+        create_private_dir(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
         let f = d.join("relay.hold");
         write_private(&f, now_ms().to_string().as_bytes()).map_err(|e| e.to_string())?;
         Ok(Hold(f))
@@ -1106,19 +1100,12 @@ impl Store {
         &self,
         f: impl FnOnce(&mut Claims, Option<String>) -> T,
     ) -> Result<T, String> {
-        make_private(&self.root)
+        create_private_dir(&self.root)
             .map_err(|e| format!("cannot create {}: {e}", self.root.display()))?;
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(self.root.join(".claims.lock"))
+        let lock = open_lock_file(&self.root.join(".claims.lock"))
             .map_err(|e| format!("cannot lock the ROS domains in use: {e}"))?;
         // Held for a few file operations only, so waiting is fine.
-        // SAFETY: flock on a valid descriptor owned by `lock`.
-        while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            let e = std::io::Error::last_os_error();
+        while let Err(e) = lock.lock() {
             if e.kind() != std::io::ErrorKind::Interrupted {
                 return Err(format!("cannot lock the ROS domains in use: {e}"));
             }
@@ -1209,29 +1196,24 @@ impl Store {
     /// processes live; `None`: somebody does. The kernel releases it when the
     /// holder dies, and a report that is old or missing proves nothing.
     pub fn relay_lock(&self, device: &str) -> Result<Option<Lock>, String> {
-        make_private(&self.root)
+        let who = format!("the relay of {device}");
+        let f = self.lock_file(device, "relay", &who)?;
+        match f.try_lock() {
+            Ok(()) => Ok(Some(Lock(f))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(format!("cannot lock {who}: {e}")),
+        }
+    }
+
+    fn lock_file(&self, device: &str, kind: &str, who: &str) -> Result<std::fs::File, String> {
+        create_private_dir(&self.root)
             .map_err(|e| format!("cannot create {}: {e}", self.root.display()))?;
         // Outside the connection's directory: `disconnect` removes that.
         let name = format!(
-            ".{}.relay",
+            ".{}.{kind}",
             self.dir(device)?.file_name().unwrap().to_string_lossy()
         );
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(self.root.join(name))
-            .map_err(|e| format!("cannot lock the relay of {device}: {e}"))?;
-        // SAFETY: flock on a valid descriptor owned by `f`.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(Some(Lock(f)));
-        }
-        let e = std::io::Error::last_os_error();
-        match e.kind() {
-            std::io::ErrorKind::WouldBlock => Ok(None),
-            _ => Err(format!("cannot lock the relay of {device}: {e}")),
-        }
+        open_lock_file(&self.root.join(name)).map_err(|e| format!("cannot lock {who}: {e}"))
     }
 
     /// Another connection uses the domain of this relay on this computer.
@@ -1276,22 +1258,8 @@ impl Store {
 
     /// One writer per connection. `Err` when another process has it.
     pub fn lock(&self, device: &str) -> Result<Lock, String> {
-        // Outside the connection's directory: `disconnect` removes that.
-        make_private(&self.root)
-            .map_err(|e| format!("cannot create {}: {e}", self.root.display()))?;
-        let name = format!(
-            ".{}.lock",
-            self.dir(device)?.file_name().unwrap().to_string_lossy()
-        );
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(self.root.join(name))
-            .map_err(|e| format!("cannot lock {device}: {e}"))?;
-        // SAFETY: flock on a valid descriptor owned by `f`.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let f = self.lock_file(device, "lock", device)?;
+        if f.try_lock().is_err() {
             return Err(format!(
                 "LabLink is already working on the ROS connection to {device}"
             ));

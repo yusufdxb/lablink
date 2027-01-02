@@ -74,15 +74,12 @@ where
 
 fn lock(path: &Path) -> Result<std::fs::File, String> {
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    lablink_core::paths::create_private_dir(dir)
         .map_err(|e| format!("cannot create config directory: {e}"))?;
     if let Some(why) = lablink_core::paths::writable_by_others(dir) {
         return Err(format!("refusing config directory: {why}"));
@@ -101,8 +98,7 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
         .open(&lock_path)
         .map_err(|e| format!("cannot open config lock: {e}"))?;
     let m = f.metadata().map_err(|e| e.to_string())?;
-    // SAFETY: getuid has no preconditions.
-    if !m.is_file() || m.uid() != unsafe { libc::getuid() } || m.mode() & 0o077 != 0 {
+    if !m.is_file() || m.uid() != lablink_core::paths::uid() || m.mode() & 0o077 != 0 {
         return Err("refusing config lock: must be your private regular file".into());
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -161,14 +157,6 @@ fn write_locked(path: &Path, cfg: &Config) -> Result<Option<PathBuf>, String> {
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    if !dir.exists() {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    }
     let backup = if path.exists() {
         let file_name = path
             .file_name()
