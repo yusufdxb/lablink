@@ -54,6 +54,8 @@ jobs:
       # directories and a simulated network; none touches this runner's
       # network, configuration or systemd user manager.
       - run: cargo test --workspace --locked
+        env:
+          LABLINK_REQUIRE_SFTP_TESTS: 1
 
   msrv:
     # The minimum supported Rust is `rust-version` in Cargo.toml; development
@@ -92,6 +94,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: >-
           cargo test --workspace --locked --no-fail-fast
+        env:
+          LABLINK_REQUIRE_SFTP_TESTS: 1
 
   dependencies:
     timeout-minutes: 60
