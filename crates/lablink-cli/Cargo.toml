@@ -15,7 +15,6 @@ path = "src/main.rs"
 
 [dependencies]
 lablink-core.workspace = true
-lablink-doctor.workspace = true
 lablink-setup.workspace = true
 lablink-ros.workspace = true
 clap.workspace = true

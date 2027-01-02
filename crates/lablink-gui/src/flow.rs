@@ -2,8 +2,8 @@
 //! so everything is unit-testable.
 
 use crate::view::Level;
+use lablink_core::doctor::{CheckStatus, Report, Verdict};
 use lablink_core::model::{DiscoveredHost, KeyView, TrustReport};
-use lablink_doctor::{CheckStatus, Report, Verdict};
 
 /// Unmatched hosts (candidates for adoption) first, then hosts that already
 /// match a tracked device.
@@ -240,7 +240,7 @@ pub struct DoctorRow {
 
 /// The verdict over all devices, as a sentence.
 pub fn verdict(r: &Report) -> (&'static str, Level) {
-    let t = lablink_doctor::Tally::of(
+    let t = lablink_core::doctor::Tally::of(
         r.devices
             .iter()
             .filter(|d| d.counts())
@@ -265,7 +265,7 @@ pub fn verdict(r: &Report) -> (&'static str, Level) {
 }
 
 /// The checks of one device, ready to lay out.
-pub fn doctor_rows(d: &lablink_doctor::DeviceReport) -> Vec<DoctorRow> {
+pub fn doctor_rows(d: &lablink_core::doctor::DeviceReport) -> Vec<DoctorRow> {
     d.checks
         .iter()
         .map(|c| DoctorRow {
@@ -284,8 +284,8 @@ pub fn doctor_rows(d: &lablink_doctor::DeviceReport) -> Vec<DoctorRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lablink_core::doctor::{CheckResult, DeviceReport};
     use lablink_core::model::{Color, PortState};
-    use lablink_doctor::{CheckResult, DeviceReport};
 
     fn key(fp: &str) -> KeyView {
         KeyView {
@@ -485,7 +485,7 @@ mod tests {
                 away: false,
                 color: Color::Gray,
                 expected_off: false,
-                availability: lablink_doctor::Availability::Always,
+                availability: lablink_core::doctor::Availability::Always,
                 ip: Some("192.168.50.161".into()),
                 via: Some("jetson-a".into()),
                 checks: vec![c(
@@ -502,7 +502,7 @@ mod tests {
                 away: false,
                 color: Color::Yellow,
                 expected_off: false,
-                availability: lablink_doctor::Availability::Always,
+                availability: lablink_core::doctor::Availability::Always,
                 ip: None,
                 via: None,
                 checks: vec![

@@ -5,9 +5,9 @@
 //! `CheckSpec::validate` and are shell-quoted. Nothing here writes, restarts,
 //! publishes or runs a user-supplied command.
 
-use lablink_core::checks::CheckSpec;
-use lablink_core::net::PING_WAIT_1S;
-use lablink_core::ssh::shell_quote;
+use crate::checks::CheckSpec;
+use crate::net::PING_WAIT_1S;
+use crate::ssh::shell_quote;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::IpAddr;
@@ -116,7 +116,7 @@ pub fn parse_sections(stdout: &str) -> Option<BTreeMap<usize, Section>> {
     ended.then_some(map)
 }
 
-use crate::CheckStatus::{self, Fail, Ok as Pass, Skip, Warn};
+use crate::doctor::CheckStatus::{self, Fail, Ok as Pass, Skip, Warn};
 
 fn first_line(sec: &Section) -> String {
     sec.lines
@@ -163,7 +163,7 @@ pub fn parse_df(lines: &[String]) -> Option<u32> {
         })
 }
 
-fn eval_disk(d: &lablink_core::checks::DiskCheck, sec: &Section) -> (CheckStatus, String) {
+fn eval_disk(d: &crate::checks::DiskCheck, sec: &Section) -> (CheckStatus, String) {
     let Some(pct) = parse_df(&sec.lines) else {
         return (Fail, format!("df failed: {}", first_line(sec)));
     };
@@ -516,7 +516,7 @@ fn eval_reach(via: Option<&str>, sec: &Section) -> (CheckStatus, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lablink_core::checks::*;
+    use crate::checks::*;
 
     fn l(s: &str) -> Vec<String> {
         s.lines().map(String::from).collect()

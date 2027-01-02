@@ -533,7 +533,6 @@ Used by:
 - lablink-core 0.5.0 (https://github.com/yusufdxb/lablink)
 - lablink-daemon 0.5.0 (https://github.com/yusufdxb/lablink)
 - lablink-discovery 0.5.0 (https://github.com/yusufdxb/lablink)
-- lablink-doctor 0.5.0 (https://github.com/yusufdxb/lablink)
 - lablink-files 0.5.0 (https://github.com/yusufdxb/lablink)
 - lablink-gui 0.5.0 (https://github.com/yusufdxb/lablink)
 - lablink-ros 0.5.0 (https://github.com/yusufdxb/lablink)
@@ -6237,4 +6236,4 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-<!-- Cargo.lock sha256: 192503baf008a0628a3c03ea4054d17a08b41123017ed2436e26d3fd71523110 -->
+<!-- Cargo.lock sha256: 91597d6bba6b02a9ed83383c448f20bc8fefe409c320da75e0facd10e94454a2 -->

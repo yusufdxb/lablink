@@ -210,7 +210,7 @@ pub enum Event {
     SiteModeSet(Result<lablink_core::site::SitesReport, Fail>),
     TrustPreview(String, Result<TrustReport, Fail>),
     TrustPinned(String, Result<TrustReport, Fail>),
-    Doctor(String, Result<Box<lablink_doctor::Report>, Fail>),
+    Doctor(String, Result<Box<lablink_core::doctor::Report>, Fail>),
     Setup(Vec<lablink_setup::init::Step>),
     Service(lablink_setup::service::ServiceStatus),
     /// A service action; for those that start the daemon, `Ok` only once
@@ -588,11 +588,14 @@ fn run_remote(client: &Client, device: &str, command: &str) -> Result<RunResult,
 }
 
 /// Same config loading as `lablink doctor`; reuses the read-only doctor run.
-fn run_doctor(client: &Client, devices: Vec<String>) -> Result<Box<lablink_doctor::Report>, Fail> {
+fn run_doctor(
+    client: &Client,
+    devices: Vec<String>,
+) -> Result<Box<lablink_core::doctor::Report>, Fail> {
     let (checks, availability) =
-        lablink_doctor::load_config_maps(&lablink_core::paths::default_config_path(), false)
+        lablink_core::doctor::load_config_maps(&lablink_core::paths::default_config_path(), false)
             .map_err(Fail::msg)?;
-    let opts = lablink_doctor::Options {
+    let opts = lablink_core::doctor::Options {
         devices,
         timeout: Duration::from_secs(25),
         site: None,
@@ -601,14 +604,14 @@ fn run_doctor(client: &Client, devices: Vec<String>) -> Result<Box<lablink_docto
         expect: Vec::new(),
         untyped: Some(lablink_core::profile::Profile::GenericLinux),
     };
-    lablink_doctor::run(client, &checks, &opts)
+    lablink_core::doctor::run(client, &checks, &opts)
         .map(Box::new)
         .map_err(|e| match e {
-            lablink_doctor::DoctorError::Client(c) => Fail::from(c),
-            lablink_doctor::DoctorError::UnknownDevice(n) => {
+            lablink_core::doctor::DoctorError::Client(c) => Fail::from(c),
+            lablink_core::doctor::DoctorError::UnknownDevice(n) => {
                 Fail::msg(format!("unknown device '{n}'"))
             }
-            lablink_doctor::DoctorError::NoDevices => Fail::msg("no devices to check"),
+            lablink_core::doctor::DoctorError::NoDevices => Fail::msg("no devices to check"),
         })
 }
 

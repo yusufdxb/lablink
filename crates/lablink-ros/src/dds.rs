@@ -4,7 +4,7 @@
 //! elements by local name and never evaluates anything. LabLink only reads
 //! these files; it never writes or "fixes" them.
 
-use lablink_doctor::script::strip_comments;
+use lablink_core::doctor::script::strip_comments;
 use serde::Serialize;
 use std::collections::BTreeMap;
 

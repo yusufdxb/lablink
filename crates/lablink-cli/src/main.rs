@@ -1387,9 +1387,9 @@ fn run(cmd: Cmd, client: &Client) -> R {
             }
             let explicit = config.is_some();
             let path = config.unwrap_or_else(lablink_core::paths::default_config_path);
-            let (checks, availability) = lablink_doctor::load_config_maps(&path, explicit)
+            let (checks, availability) = lablink_core::doctor::load_config_maps(&path, explicit)
                 .map_err(|e| Fail::new(exit::USAGE, "invalid_config", e))?;
-            let opts = lablink_doctor::Options {
+            let opts = lablink_core::doctor::Options {
                 devices,
                 timeout: Duration::from_secs(timeout),
                 site,
@@ -1398,14 +1398,14 @@ fn run(cmd: Cmd, client: &Client) -> R {
                 expect,
                 untyped: None,
             };
-            let report = lablink_doctor::run(client, &checks, &opts).map_err(|e| match e {
-                lablink_doctor::DoctorError::Client(c) => Fail::from(c),
-                lablink_doctor::DoctorError::UnknownDevice(n) => Fail::new(
+            let report = lablink_core::doctor::run(client, &checks, &opts).map_err(|e| match e {
+                lablink_core::doctor::DoctorError::Client(c) => Fail::from(c),
+                lablink_core::doctor::DoctorError::UnknownDevice(n) => Fail::new(
                     exit::DEVICE_NOT_FOUND,
                     "device_not_found",
                     format!("unknown device '{n}'"),
                 ),
-                lablink_doctor::DoctorError::NoDevices => Fail::new(
+                lablink_core::doctor::DoctorError::NoDevices => Fail::new(
                     exit::USAGE,
                     "bad_request",
                     "no devices to check at the current site: name devices, use --site or --all, add `checks:` to a site in the config, or monitor a device",
@@ -1416,7 +1416,7 @@ fn run(cmd: Cmd, client: &Client) -> R {
             } else {
                 print!(
                     "{}",
-                    lablink_doctor::render_human(&report, output::use_color())
+                    lablink_core::doctor::render_human(&report, output::use_color())
                 );
             }
             Ok(report.exit_code())

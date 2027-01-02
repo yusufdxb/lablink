@@ -9,17 +9,15 @@
 
 pub mod script;
 
-use lablink_core::checks::CheckSpec;
-use lablink_core::client::{Client, ClientError};
-pub use lablink_core::config::Availability;
-use lablink_core::model::{
-    Color, DeviceStatus, PortState, ResolveResult, StatusReport, SCHEMA_VERSION,
-};
-use lablink_core::protocol::{ErrorCode, Request};
-use lablink_core::ssh::{
+use crate::checks::CheckSpec;
+use crate::client::{Client, ClientError};
+pub use crate::config::Availability;
+use crate::model::{Color, DeviceStatus, PortState, ResolveResult, StatusReport, SCHEMA_VERSION};
+use crate::protocol::{ErrorCode, Request};
+use crate::ssh::{
     build_args, classify_ssh_failure, run_captured, shell_quote, Mode, OutputMode, Target,
 };
-use lablink_core::{exit, printable};
+use crate::{exit, printable};
 use script::{build_script, evaluate, parse_sections, ScriptEntry, Section};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -361,7 +359,7 @@ pub enum Outcome {
 /// True when ssh's stderr describes a machine that did not answer, as opposed
 /// to one that answered and refused (auth, host key, connection refused).
 pub fn is_unreachable_failure(stderr: &str) -> bool {
-    use lablink_core::ssh::SshFailure as F;
+    use crate::ssh::SshFailure as F;
     match classify_ssh_failure(stderr) {
         F::Timeout | F::NoRoute => true,
         F::Other(_) => {
@@ -449,14 +447,14 @@ pub struct Options {
     /// Every site's devices (AWAY sites are listed but never fail the run).
     pub all: bool,
     /// Configured availability by device id (`site/name`); absent = `always`
-    /// ([`lablink_core::Config::availability_by_id`]).
+    /// ([`crate::Config::availability_by_id`]).
     pub availability: BTreeMap<String, Availability>,
     /// Devices that must be up now (`--expect`): their availability is
     /// `always` for this run. Names or `site/name`.
     pub expect: Vec<String>,
     /// The checks of a device that has neither checks nor a type. Without it
     /// only its SSH login is looked at.
-    pub untyped: Option<lablink_core::profile::Profile>,
+    pub untyped: Option<crate::profile::Profile>,
 }
 
 #[derive(Debug)]
@@ -482,7 +480,7 @@ fn find_in_site<'a>(status: &'a StatusReport, site: &str, name: &str) -> Option<
 }
 
 /// Run the doctor. `checks` maps device ids (`site/name`) to their
-/// configured checks ([`lablink_core::Config::checks_by_id`]; may be empty).
+/// configured checks ([`crate::Config::checks_by_id`]; may be empty).
 pub fn run(
     client: &Client,
     checks: &BTreeMap<String, Vec<CheckSpec>>,
@@ -620,7 +618,7 @@ pub fn run(
             let active: Vec<&str> = status
                 .sites
                 .iter()
-                .filter(|s| s.state == lablink_core::site::SiteState::Active)
+                .filter(|s| s.state == crate::site::SiteState::Active)
                 .map(|s| s.name.as_str())
                 .collect();
             match active.as_slice() {
@@ -684,7 +682,7 @@ fn propagate_gateway_off(
             let Some(g) = d.via.clone().filter(|_| !d.expected_off && unreachable) else {
                 return d;
             };
-            let gid = lablink_core::config::device_id(&d.site, &g);
+            let gid = crate::config::device_id(&d.site, &g);
             let gateway_off = if reported.iter().any(|r| r.eq_ignore_ascii_case(&gid)) {
                 off_ids.iter().any(|r| r.eq_ignore_ascii_case(&gid))
             } else {
@@ -716,9 +714,7 @@ fn check_device(
     let ssh_enabled = ds.is_none_or(|d| d.ssh_port != PortState::Disabled);
     let own_ip = ds.and_then(|d| d.ip.clone());
     let via = ds.and_then(|d| d.via.clone());
-    let via_id = via
-        .as_ref()
-        .map(|g| lablink_core::config::device_id(&site, g));
+    let via_id = via.as_ref().map(|g| crate::config::device_id(&site, g));
     let lookup = |n: &str| find_in_site(status, &site, n).and_then(|d| d.ip.clone());
     let report = |(color, checks)| DeviceReport {
         name: name.clone(),
@@ -843,7 +839,7 @@ fn session(
     };
     let t = match Target::from_resolve(&r) {
         Ok(t) => t,
-        Err(_) if r.identity == lablink_core::model::IdentityState::Mismatch => {
+        Err(_) if r.identity == crate::model::IdentityState::Mismatch => {
             return Outcome::Mismatch(mismatch_text(&who));
         }
         Err(e) => return Outcome::SessionFailed(format!("{who}{e}")),
@@ -862,7 +858,7 @@ fn session(
             command: format!("sh -c {}", shell_quote(&script)),
             batch: true,
         },
-        &lablink_core::ssh::automated_session_args(),
+        &crate::ssh::automated_session_args(),
     );
     let out = match run_captured(&t.binary, &args, timeout, OutputMode::Capture, true) {
         Ok(o) => o,
@@ -954,7 +950,7 @@ fn pinned_command(
     };
     let t = match Target::from_resolve(&r) {
         Ok(t) => t,
-        Err(_) if r.identity == lablink_core::model::IdentityState::Mismatch => {
+        Err(_) if r.identity == crate::model::IdentityState::Mismatch => {
             return Err(RemoteError::Mismatch(mismatch_text("")));
         }
         Err(e) => return Err(RemoteError::Failed(e)),
@@ -971,7 +967,7 @@ fn pinned_command(
             command: format!("sh -c {}", shell_quote(script)),
             batch: true,
         },
-        &lablink_core::ssh::automated_session_args(),
+        &crate::ssh::automated_session_args(),
     );
     Ok((t.binary.clone(), args))
 }
@@ -984,7 +980,7 @@ pub fn pinned_stream_command(
     script: &str,
 ) -> Result<(String, Vec<String>), RemoteError> {
     let (bin, mut args) = pinned_command(client, device, script)?;
-    lablink_core::ssh::forward_stdin(&mut args);
+    crate::ssh::forward_stdin(&mut args);
     Ok((bin, args))
 }
 
@@ -1011,11 +1007,11 @@ pub fn run_pinned_script(
         let again = tries < 5
             && out.exit_code == Some(255)
             && out.stdout.is_empty()
-            && lablink_core::ssh::dropped_before_login(&String::from_utf8_lossy(&out.stderr));
+            && crate::ssh::dropped_before_login(&String::from_utf8_lossy(&out.stderr));
         if !again {
             break out;
         }
-        std::thread::sleep(lablink_core::ssh::next_try(tries));
+        std::thread::sleep(crate::ssh::next_try(tries));
     };
     if out.timed_out {
         return Err(RemoteError::TimedOut(format!(
@@ -1044,10 +1040,10 @@ fn without_verbose(stderr: &str) -> String {
 
 /// The reachability check of a network-only device, from the daemon's state.
 pub fn network_item(d: &DeviceStatus) -> Item {
-    use lablink_core::model::NetworkState as N;
+    use crate::model::NetworkState as N;
     let latency = d
         .latency_ms
-        .map(|m| format!(", {}", lablink_core::time::format_latency(m)))
+        .map(|m| format!(", {}", crate::time::format_latency(m)))
         .unwrap_or_default();
     let r = match d.network {
         N::Online => (CheckStatus::Ok, format!("online{latency}")),
@@ -1104,9 +1100,9 @@ pub fn load_config_maps(
     ),
     String,
 > {
-    match lablink_core::Config::load(path) {
+    match crate::Config::load(path) {
         Ok(c) => Ok((c.checks_by_id(), c.availability_by_id())),
-        Err(lablink_core::config::ConfigError::Io { .. }) if !explicit => {
+        Err(crate::config::ConfigError::Io { .. }) if !explicit => {
             Ok((BTreeMap::new(), BTreeMap::new()))
         }
         Err(e) => Err(e.to_string()),
@@ -1427,11 +1423,11 @@ mod tests {
         let specs = vec![
             CheckSpec::Disk(Default::default()),
             CheckSpec::Disk(Default::default()),
-            CheckSpec::Reach(lablink_core::checks::ReachCheck {
+            CheckSpec::Reach(crate::checks::ReachCheck {
                 target: Some("robot-a".into()),
                 label: Some("robot link".into()),
             }),
-            CheckSpec::Reach(lablink_core::checks::ReachCheck {
+            CheckSpec::Reach(crate::checks::ReachCheck {
                 target: Some("ghost".into()),
                 label: None,
             }),
@@ -1610,13 +1606,13 @@ mod tests {
 
     #[test]
     fn network_only_devices_are_judged_by_the_daemon_state() {
-        use lablink_core::model::*;
+        use crate::model::*;
         let mut d = DeviceStatus {
             name: "robot".into(),
             id: String::new(),
             site: "default".into(),
             site_name: "Default".into(),
-            site_state: lablink_core::site::SiteState::Active,
+            site_state: crate::site::SiteState::Active,
             label: None,
             color: Color::Green,
             ip: Some("10.0.0.9".into()),
@@ -1635,7 +1631,7 @@ mod tests {
             monitoring: true,
             reasons: vec![],
             services: vec![],
-            profile: Some(lablink_core::profile::Profile::NetworkOnly),
+            profile: Some(crate::profile::Profile::NetworkOnly),
             capabilities: vec![],
         };
         let run = |d: &DeviceStatus| {
@@ -1650,11 +1646,11 @@ mod tests {
         d.network = NetworkState::Offline;
         assert_eq!(run(&d).0, Color::Red);
         // Profiles pick catalog checks; a network-only profile picks none.
-        assert!(lablink_core::profile::Profile::NetworkOnly
+        assert!(crate::profile::Profile::NetworkOnly
             .default_checks()
             .is_empty());
         assert_eq!(
-            lablink_core::profile::Profile::GpuWorkstation.default_checks()[1].kind(),
+            crate::profile::Profile::GpuWorkstation.default_checks()[1].kind(),
             "nvidia_gpu"
         );
     }

@@ -30,7 +30,7 @@ pub mod spec;
 pub mod store;
 pub mod transport;
 
-pub use lablink_doctor::RemoteError;
+pub use lablink_core::doctor::RemoteError;
 
 use lablink_core::client::{Client, ClientError};
 use lablink_core::model::ResolveResult;
@@ -179,7 +179,7 @@ impl Remote for SshRemote<'_> {
             Some(c) => &c.wrap(script),
             None => script,
         };
-        lablink_doctor::run_pinned_script(self.client, device, script, timeout)
+        lablink_core::doctor::run_pinned_script(self.client, device, script, timeout)
     }
 
     fn enter(&self, container: Option<&script::Container>) {

@@ -4,7 +4,6 @@ members = [
     "crates/lablink-core",
     "crates/lablink-files",
     "crates/lablink-discovery",
-    "crates/lablink-doctor",
     "crates/lablink-setup",
     "crates/lablink-ros",
     "crates/lablink-daemon",
@@ -25,7 +24,6 @@ publish = false
 lablink-core = { path = "crates/lablink-core" }
 lablink-files = { path = "crates/lablink-files" }
 lablink-discovery = { path = "crates/lablink-discovery" }
-lablink-doctor = { path = "crates/lablink-doctor" }
 lablink-ros = { path = "crates/lablink-ros" }
 lablink-setup = { path = "crates/lablink-setup" }
 serde = { version = "1", features = ["derive"] }

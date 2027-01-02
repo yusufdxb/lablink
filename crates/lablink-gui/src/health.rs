@@ -1,5 +1,5 @@
 //! Health page: `lablink doctor` for people. Results come from the shared
-//! `lablink_doctor` crate (the same read-only checks as the CLI); this module
+//! `lablink_core::doctor` crate (the same read-only checks as the CLI); this module
 //! only lays them out, next to the daemon's live colors.
 
 use crate::flow;
@@ -17,16 +17,16 @@ pub struct DoctorPanel {
     /// "all" or a device id (`site/name`).
     pub scope: String,
     pub busy: bool,
-    pub result: Option<Result<Box<lablink_doctor::Report>, Fail>>,
+    pub result: Option<Result<Box<lablink_core::doctor::Report>, Fail>>,
     /// Keeps the last full run while a single device is re-checked.
-    pub last_all: Option<Box<lablink_doctor::Report>>,
+    pub last_all: Option<Box<lablink_core::doctor::Report>>,
 }
 
 impl DoctorPanel {
     /// The latest result row for `device`: the newest run first, then the
     /// last full run.
     /// `id` is the device's `site/name`.
-    pub fn device(&self, id: &str) -> Option<&lablink_doctor::DeviceReport> {
+    pub fn device(&self, id: &str) -> Option<&lablink_core::doctor::DeviceReport> {
         self.result
             .as_ref()
             .and_then(|r| r.as_ref().ok())
@@ -38,7 +38,7 @@ impl DoctorPanel {
             })
     }
 
-    pub fn finished(&mut self, scope: String, r: Result<Box<lablink_doctor::Report>, Fail>) {
+    pub fn finished(&mut self, scope: String, r: Result<Box<lablink_core::doctor::Report>, Fail>) {
         if scope != self.scope {
             return;
         }
@@ -57,7 +57,7 @@ pub enum Action {
 }
 
 /// The result of all checks of one device, in words.
-pub fn overall(r: &lablink_doctor::DeviceReport) -> (&'static str, Level) {
+pub fn overall(r: &lablink_core::doctor::DeviceReport) -> (&'static str, Level) {
     if r.expected_off {
         return ("Asleep or off", Level::Neutral);
     }
@@ -70,7 +70,7 @@ pub fn overall(r: &lablink_doctor::DeviceReport) -> (&'static str, Level) {
 }
 
 /// One device's checks: what was looked at, how it is, what was measured.
-pub fn check_rows(ui: &mut egui::Ui, d: &lablink_doctor::DeviceReport) {
+pub fn check_rows(ui: &mut egui::Ui, d: &lablink_core::doctor::DeviceReport) {
     for row in &flow::doctor_rows(d) {
         kit::fact(ui, &row.label, |ui| {
             kit::status_line(ui, row.level, view::plain(row.word));
@@ -146,7 +146,7 @@ fn body(ui: &mut egui::Ui, panel: &DoctorPanel, live: &[(DeviceStatus, bool)]) -
         kit::card(ui, |ui| {
             let mut about = vec![view::hardware(d).to_string()];
             if let Some(c) = checked.filter(|c| !c.expected_off) {
-                about.push(lablink_doctor::Tally::of(&c.checks).to_string());
+                about.push(lablink_core::doctor::Tally::of(&c.checks).to_string());
             }
             kit::row_head(
                 ui,

@@ -9,6 +9,7 @@
 pub mod checks;
 pub mod client;
 pub mod config;
+pub mod doctor;
 pub mod exit;
 pub mod explain;
 pub mod health;

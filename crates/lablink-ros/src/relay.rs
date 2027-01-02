@@ -539,7 +539,7 @@ impl Relay for SshRelay<'_> {
             }
         }
         let programs = plan.helpers();
-        let (ssh_bin, ssh_args) = lablink_doctor::pinned_stream_command(
+        let (ssh_bin, ssh_args) = lablink_core::doctor::pinned_stream_command(
             self.client,
             device,
             &plan.robot_script(&programs)?,

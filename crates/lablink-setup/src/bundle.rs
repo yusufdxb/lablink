@@ -908,7 +908,7 @@ pub fn collect(opts: &BundleOptions) -> Collected {
     let metrics = client.call(&Request::Metrics).ok();
     let doctor = (opts.doctor && ping.is_ok()).then(|| {
         let checks = cfg.as_ref().map(|c| c.checks_by_id()).unwrap_or_default();
-        let o = lablink_doctor::Options {
+        let o = lablink_core::doctor::Options {
             devices: vec![],
             timeout: Duration::from_secs(15),
             site: None,
@@ -920,7 +920,7 @@ pub fn collect(opts: &BundleOptions) -> Collected {
             expect: vec![],
             untyped: None,
         };
-        match lablink_doctor::run(&client, &checks, &o) {
+        match lablink_core::doctor::run(&client, &checks, &o) {
             Ok(rep) => serde_json::to_string_pretty(&rep).unwrap_or_default(),
             Err(e) => format!("doctor did not run: {e:?}"),
         }
