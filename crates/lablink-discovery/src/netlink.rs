@@ -487,11 +487,11 @@ pub fn snapshot() -> io::Result<Snapshot> {
     Ok(Snapshot {
         interfaces: ifaces.into_values().collect(),
         neighbors,
-        gateways: lablink_platform::default_routes()
+        gateways: lablink_core::platform::default_routes()
             .into_iter()
             .map(|r| (r.interface, IpAddr::V4(r.gateway)))
             .collect(),
-        ssids: lablink_platform::ssids(),
+        ssids: lablink_core::platform::ssids(),
     })
 }
 

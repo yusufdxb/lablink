@@ -14,7 +14,7 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
-pub use lablink_platform::{local_network_denied, LOCAL_NETWORK_DENIED};
+pub use lablink_core::platform::{local_network_denied, LOCAL_NETWORK_DENIED};
 
 pub mod mdns;
 pub mod netlink;

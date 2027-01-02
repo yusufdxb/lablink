@@ -4,7 +4,7 @@
 
 use crate::netlink::{Interface, NeighState, Neighbor, NetEvent, Snapshot};
 use ipnet::IpNet;
-use lablink_platform::macos::{self as route, Message};
+use lablink_core::platform::macos::{self as route, Message};
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -108,11 +108,11 @@ pub fn snapshot() -> io::Result<Snapshot> {
     Ok(Snapshot {
         interfaces: interfaces()?,
         neighbors: route::neighbors()?.iter().filter_map(neighbor).collect(),
-        gateways: lablink_platform::default_routes()
+        gateways: lablink_core::platform::default_routes()
             .into_iter()
             .map(|r| (r.interface, IpAddr::V4(r.gateway)))
             .collect(),
-        ssids: lablink_platform::ssids(),
+        ssids: lablink_core::platform::ssids(),
     })
 }
 

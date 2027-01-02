@@ -16,6 +16,7 @@ pub mod identity;
 pub mod model;
 pub mod net;
 pub mod paths;
+pub mod platform;
 pub mod profile;
 pub mod program;
 pub mod protocol;

@@ -1895,7 +1895,6 @@ version = "0.5.0"
 dependencies = [
  "ipnet",
  "lablink-core",
- "lablink-platform",
  "libc",
  "mdns-sd",
  "socket2",
@@ -1958,20 +1957,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "lablink-platform"
-version = "0.5.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "lablink-ros"
 version = "0.5.0"
 dependencies = [
  "ipnet",
  "lablink-core",
  "lablink-doctor",
- "lablink-platform",
  "lablink-ssh",
  "libc",
  "serde",
@@ -1987,7 +1978,6 @@ dependencies = [
  "ipnet",
  "lablink-core",
  "lablink-doctor",
- "lablink-platform",
  "lablink-ssh",
  "libc",
  "serde",

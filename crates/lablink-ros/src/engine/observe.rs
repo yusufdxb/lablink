@@ -121,7 +121,7 @@ impl Engine<'_> {
             // The unit tests simulate the network: not this Mac's permission.
             local_network_denied: probe_net
                 && !cfg!(test)
-                && lablink_platform::local_network_denied(),
+                && lablink_core::platform::local_network_denied(),
         };
         if !probe_net {
             return Ok(f);

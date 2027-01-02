@@ -3,7 +3,7 @@
 //! SSIDs. Linux and macOS; every function returns an empty result elsewhere
 //! or when the information is unavailable. Nothing here sends packets.
 //!
-//! The generic site logic (`lablink_core::site`) never calls the OS: it only
+//! The generic site logic (`crate::site`) never calls the OS: it only
 //! consumes the values produced here, so a port to another OS replaces this
 //! crate and the rtnetlink code in `lablink-discovery`, nothing else.
 

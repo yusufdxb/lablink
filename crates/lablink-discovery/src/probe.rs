@@ -39,11 +39,13 @@ pub async fn tcp_probe(addr: SocketAddr, timeout: Duration) -> TcpOutcome {
             Some(libc::EHOSTUNREACH) | Some(libc::ENETUNREACH) | Some(libc::EHOSTDOWN) => {
                 // Denied, macOS answers at once, also for a device that is on.
                 let quick = start.elapsed() < Duration::from_millis(50);
-                TcpOutcome::Unreachable(if quick && lablink_platform::local_network_denied() {
-                    lablink_platform::LOCAL_NETWORK_DENIED.into()
-                } else {
-                    e.to_string()
-                })
+                TcpOutcome::Unreachable(
+                    if quick && lablink_core::platform::local_network_denied() {
+                        lablink_core::platform::LOCAL_NETWORK_DENIED.into()
+                    } else {
+                        e.to_string()
+                    },
+                )
             }
             Some(libc::ETIMEDOUT) => TcpOutcome::Timeout,
             _ => TcpOutcome::Error(e.to_string()),

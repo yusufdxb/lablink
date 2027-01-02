@@ -240,18 +240,18 @@ pub fn detect() -> Vec<LocalNetwork> {
     }
     // SAFETY: `head` came from getifaddrs and is freed exactly once.
     unsafe { libc::freeifaddrs(head) };
-    let routes = lablink_platform::default_routes();
+    let routes = lablink_core::platform::default_routes();
     for n in &mut out {
         if let Some(r) = routes
             .iter()
             .find(|r| r.interface == n.interface && n.network.contains(&r.gateway))
         {
             n.gateway = Some(r.gateway);
-            n.gateway_mac = lablink_platform::arp_mac(r.gateway)
+            n.gateway_mac = lablink_core::platform::arp_mac(r.gateway)
                 .and_then(|m| lablink_core::config::normalize_mac(&m));
         }
         if n.kind == LinkKind::Wireless {
-            n.ssid = lablink_platform::ssid(&n.interface);
+            n.ssid = lablink_core::platform::ssid(&n.interface);
         }
     }
     out.sort_by_key(|n| (!n.private, n.kind == LinkKind::Virtual, n.interface.clone()));
