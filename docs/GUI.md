@@ -29,7 +29,7 @@ not change the configuration.
   lists the computers of your tailnets, wherever you are
   ([TAILNETS.md](TAILNETS.md#in-the-app)).
 - **Discover:** new devices on your networks. **Connect** verifies the identity
-  and sets up the SSH login ([onboarding](onboarding/README.md)); **Track
+  and sets up the SSH login ([below](#connecting-a-new-device)); **Track
   without SSH** only watches whether it answers. A scan is asked for each time.
 - **ROS Connect:** one button. The mode is automatic unless you choose another
   under **Advanced connection settings**. A relay, a download or a firewall
@@ -53,6 +53,23 @@ failure. LabLink does not send wake or sleep commands.
 Keyboard: Ctrl+1 to Ctrl+7 open the pages, Ctrl+comma opens Settings, Ctrl+R
 or F5 refreshes, Escape leaves a device or closes a dialog, Tab reaches every
 control.
+
+## Connecting a new device
+
+On **Discover**, choose **Connect** beside a device, or **Enter an address**:
+
+1. Give the SSH username, and the site if several are active. A device joins
+   the site you choose; an existing host identity is never replaced here.
+2. Compare every fingerprint with the device's own console and confirm.
+3. A real terminal opens, in which the system's OpenSSH installs your public
+   key and tests a fresh connection with that key alone. Passwords and
+   passphrases go to OpenSSH, never to the app. If you have no key, OpenSSH
+   makes one in a new private folder, after you agree.
+4. Choose a friendly name. The reference `site/device` stays the same for the
+   command line.
+
+What this protects against, and what it does not:
+[security review](onboarding/SECURITY-REVIEW.md).
 
 ## On macOS
 
@@ -91,5 +108,17 @@ the accessible names of the controls, checks that nothing is trusted, scanned,
 sent or overwritten without confirmation, and saves the screenshots. After a
 change of a page, `scripts/gui-tour.py --docs OUT` puts them into
 `docs/screenshots`; no picture here is made by hand.
-`scripts/capture-onboarding-gui.py` does the SSH onboarding with a real
-OpenSSH server, `tests/ros-harness/gui.py` ROS Connect with a simulated robot.
+`tests/ros-harness/gui.py` does ROS Connect with a simulated robot.
+
+`scripts/capture-onboarding-gui.py` does the SSH onboarding with fixture devices
+and a real, temporary OpenSSH server on this computer, and saves its
+[seven steps](onboarding/screenshots). It types only usernames, key paths and
+names, and never reads or records the terminal:
+
+```bash
+cargo build -p lablink-cli -p lablink-gui -p lablink-daemon
+xvfb-run -a -s '-noreset -screen 0 1280x900x24' dbus-run-session -- python3 scripts/capture-onboarding-gui.py
+```
+
+Keep the built `lablink` beside `lablink-gui`: onboarding does not fall back to
+another installed one. Its helper is an internal command, hidden from the help.

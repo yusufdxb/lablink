@@ -89,7 +89,7 @@ do not constrain hostile same-UID or root namespace mutation. These limitations
 are covered by deterministic reproduction tests and remain unresolved.
 
 See [architecture](files/ARCHITECTURE.md), [security review](files/SECURITY_REVIEW.md)
-and [validation](files/VALIDATION.md) for the lifecycle, threat boundary and tests.
+and [tests](TESTING.md#files-workspace) for the lifecycle, threat boundary and tests.
 
 Validation so far does not establish Wayland, physical storage
 exhaustion, power-loss durability or accessibility support. Refer to actual
