@@ -53,11 +53,26 @@ BASE=ubuntu:22.04 scripts/cleanroom.sh     # fresh-user install test (Docker, pr
 `scripts/release.sh` refuses a dirty tree and builds a clean `git archive`
 of the commit, so artifacts always match one commit.
 
-## Code style
+## Engineering rules
 
+- Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the module you are
+  about to change first. Change the code that already does the job instead of
+  adding a second copy, and delete what it replaces.
+- Each piece of state has one owner. Device state belongs to `Registry`, behind
+  its one mutex: no second lock, no copy elsewhere, no I/O while holding it.
 - Keep the daemon small and predictable: no polling where an event exists,
-  bounded memory, no I/O while holding the registry lock.
-- Security-relevant behavior needs a test that fails without it.
+  bounded memory.
+- Split a file where its responsibilities differ, not at a line count. Add no
+  trait or wrapper for a use that does not exist yet.
+- Security-relevant behavior and every behavior change need a test that fails
+  without them. Never weaken a check in `deny.toml` or the host-key code to get
+  a build through.
+- Moving code and changing it are separate commits.
+- Update the document that already covers the subject; add no reports, status
+  files or versioned copies. Recorded measurements and acceptance thresholds
+  (`THRESHOLDS.md`, `CRITERIA.md`) are not edited after the run.
+- No caches or build outputs in Git. Ask before adding a large file.
+- Say what was run and what was not. A simulated robot is not a robot.
 - Public JSON and the exit codes are a contract: add fields and enum
   variants at the end, never rename or renumber.
 - Platform-specific code belongs in `lablink-platform`, `lablink-discovery`
