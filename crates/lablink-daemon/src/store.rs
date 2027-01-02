@@ -176,8 +176,7 @@ fn snapshot_journals(path: &Path, dir: &Path) -> Result<Vec<JournalSnapshot>, St
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("cannot check cache journal: {e}")),
         };
-        // SAFETY: getuid is infallible.
-        if !checked.is_file() || checked.uid() != unsafe { libc::getuid() } || checked.nlink() != 1
+        if !checked.is_file() || checked.uid() != lablink_core::paths::uid() || checked.nlink() != 1
         {
             return Err(
                 "refusing cache journal: must be a regular file owned by you, with no other links"

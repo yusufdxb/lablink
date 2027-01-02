@@ -300,8 +300,7 @@ pub fn installed_program(profile: &Profile) -> Option<PathBuf> {
 }
 
 fn domain() -> String {
-    // SAFETY: getuid cannot fail and has no preconditions.
-    format!("gui/{}", unsafe { libc::getuid() })
+    format!("gui/{}", lablink_core::paths::uid())
 }
 
 fn target(p: &Profile) -> String {
@@ -428,7 +427,6 @@ fn running_daemon_pid() -> Option<u32> {
 /// held, so install fails closed. The probe lock is released at once.
 fn daemon_lock_held(state_dir: &Path) -> bool {
     use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::io::AsRawFd;
     let p = state_dir.join("lablinkd.lock");
     if std::fs::symlink_metadata(&p).is_err() {
         return false;
@@ -440,8 +438,7 @@ fn daemon_lock_held(state_dir: &Path) -> bool {
     else {
         return true;
     };
-    // SAFETY: flock on a valid descriptor owned by `f`.
-    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 }
+    f.try_lock().is_err()
 }
 
 /// Run from a disk image or a translocated copy, the path would not last.
@@ -491,11 +488,7 @@ pub fn install_daemon(daemon: &Path, enable: bool) -> Result<Vec<String>, String
         ));
     }
     for dir in [plist.parent(), logfile.parent()].into_iter().flatten() {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
+        lablink_core::paths::create_private_dir(dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         lablink_core::paths::trusted_metadata(dir)?;
     }
@@ -905,16 +898,11 @@ mod tests {
 
     #[test]
     fn a_held_daemon_lock_blocks_install_and_a_free_one_does_not() {
-        use std::os::unix::io::AsRawFd;
         let d = tempfile::tempdir().unwrap();
         assert!(!daemon_lock_held(d.path()), "no lock file: free");
         let f = std::fs::File::create(d.path().join("lablinkd.lock")).unwrap();
         assert!(!daemon_lock_held(d.path()), "nobody holds it: free");
-        // SAFETY: flock on a valid descriptor owned by `f`.
-        assert_eq!(
-            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        f.try_lock().unwrap();
         assert!(daemon_lock_held(d.path()), "held by another descriptor");
         drop(f);
         assert!(!daemon_lock_held(d.path()), "released again");

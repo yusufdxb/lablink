@@ -9,6 +9,7 @@ use crate::discovery::DiscoverCmd;
 use crate::metrics::inc;
 use crate::state::State;
 use lablink_core::model::{DaemonInfo, MetricsReport, StatusReport, SCHEMA_VERSION};
+use lablink_core::paths::uid;
 use lablink_core::protocol::{
     ApiError, ErrorCode, Request, Response, MAX_REQUEST_BYTES, PROTOCOL_VERSION,
 };
@@ -26,11 +27,6 @@ const MAX_CONNECTIONS: usize = 32;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const DISCOVER_TIMEOUT: Duration = Duration::from_secs(120);
 
-fn uid() -> u32 {
-    // SAFETY: getuid cannot fail.
-    unsafe { libc::getuid() }
-}
-
 /// Create the socket directory/socket safely and bind.
 pub fn bind(path: &Path) -> Result<UnixListener, String> {
     let dir = path.parent().ok_or("socket path has no parent directory")?;
@@ -46,10 +42,7 @@ pub fn bind(path: &Path) -> Result<UnixListener, String> {
         // the next start refuses unless it is private: never create it from
         // the umask.
         if let Some(parent) = dir.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
+            lablink_core::paths::create_private_dir(parent)
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
         match std::fs::DirBuilder::new().mode(0o700).create(dir) {

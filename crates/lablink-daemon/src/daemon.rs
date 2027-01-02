@@ -20,7 +20,6 @@ use crate::store::{OpenNote, Store};
 use lablink_core::config::Config;
 use lablink_core::time::now_ms;
 use lablink_discovery::{netlink, NetEvent};
-use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -50,14 +49,9 @@ struct LockFile {
 }
 
 fn lock_state_dir(dir: &std::path::Path) -> Result<LockFile, String> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("lablinkd.lock");
-    let f = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(&p)
+    let f = lablink_core::paths::open_lock_file(&p)
         .map_err(|e| format!("cannot open {}: {e}", p.display()))?;
     // Older releases created the lock with the umask's mode (0664 under a
     // umask of 002). It is empty and only ever flock()ed, so its contents
@@ -72,9 +66,7 @@ fn lock_state_dir(dir: &std::path::Path) -> Result<LockFile, String> {
         f.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("cannot chmod 600 {}: {e}", p.display()))?;
     }
-    // SAFETY: flock on a valid fd owned by `f`.
-    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc != 0 {
+    if f.try_lock().is_err() {
         return Err(format!("another lablinkd is using {}", dir.display()));
     }
     Ok(LockFile { _file: f })
@@ -86,8 +78,7 @@ fn private_dir(dir: Option<&std::path::Path>) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let dir = dir?;
     let m = std::fs::symlink_metadata(dir).ok()?;
-    // SAFETY: getuid has no preconditions and cannot fail.
-    let me = unsafe { libc::getuid() };
+    let me = lablink_core::paths::uid();
     (m.is_dir()
         && m.uid() == me
         && m.mode() & 0o077 == 0
@@ -99,19 +90,14 @@ pub async fn run(opts: RunOptions) -> Result<(), String> {
     let t0 = Instant::now();
     let cfg = opts.config;
     {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&opts.state_dir)
+        lablink_core::paths::create_private_dir(&opts.state_dir)
             .map_err(|e| format!("cannot create state dir {}: {e}", opts.state_dir.display()))?;
         // The state dir holds the pins: it must be this user's own, private
         // directory, in a path no other user can rearrange.
         use std::os::unix::fs::MetadataExt;
         let m = std::fs::symlink_metadata(&opts.state_dir)
             .map_err(|e| format!("cannot check state dir {}: {e}", opts.state_dir.display()))?;
-        // SAFETY: getuid has no preconditions and cannot fail.
-        let me = unsafe { libc::getuid() };
+        let me = lablink_core::paths::uid();
         let refuse = |hint: &str| {
             format!(
                 "state dir {} must belong to you with mode 0700 (it belongs to uid {}, mode {:o}); {hint}",

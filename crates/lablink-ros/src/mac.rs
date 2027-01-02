@@ -142,10 +142,7 @@ fn parse_procargs(pid: i32, b: &[u8]) -> Option<Proc> {
 }
 
 fn processes() -> Vec<Proc> {
-    // SAFETY: no preconditions; `getpid` and `getuid` cannot fail.
-    let me = unsafe { libc::getpid() };
-    // SAFETY: as above.
-    let uid = unsafe { libc::getuid() };
+    let (me, uid) = (std::process::id() as i32, lablink_core::paths::uid());
     output("ps", &["-x", "-U", &uid.to_string(), "-o", "pid="])
         .lines()
         .filter_map(|l| l.trim().parse().ok())

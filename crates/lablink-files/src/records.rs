@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::{Read, Write},
-    os::fd::AsRawFd,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -36,17 +35,9 @@ pub fn directory() -> PathBuf {
     lablink_core::paths::default_state_dir().join("files-uploads")
 }
 
-fn lock(file: &File) -> bool {
-    // SAFETY: a live descriptor of this process; the call does not block.
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
-}
-
 impl Record {
     pub(crate) fn create(directory: &Path, entry: &Entry) -> Result<Self> {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(directory)?;
+        lablink_core::paths::create_private_dir(directory)?;
         let id = uuid::Uuid::new_v4();
         let (hidden, path) = (
             directory.join(format!(".{id}.new")),
@@ -63,7 +54,7 @@ impl Record {
         };
         // It gets its name when it is locked and complete: nobody else ever
         // sees the record of a running upload without its lock.
-        let ready = if lock(&record.file) {
+        let ready = if record.file.try_lock().is_ok() {
             record.write(entry)
         } else {
             Err(Error::Refused("Cannot lock the record of an upload".into()))
@@ -129,7 +120,7 @@ pub(crate) fn left_over(
             let file = std::fs::OpenOptions::new().append(true).open(&path).ok()?;
             let named = || std::fs::symlink_metadata(&path).ok();
             let (held, there) = (file.metadata().ok()?, named()?);
-            if (held.dev(), held.ino()) != (there.dev(), there.ino()) || !lock(&file) {
+            if (held.dev(), held.ino()) != (there.dev(), there.ino()) || file.try_lock().is_err() {
                 return None;
             }
             named()?; // another window finished it in the meantime
