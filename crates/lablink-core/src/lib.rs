@@ -21,6 +21,7 @@ pub mod profile;
 pub mod program;
 pub mod protocol;
 pub mod site;
+pub mod ssh;
 pub mod tailnet;
 pub mod time;
 

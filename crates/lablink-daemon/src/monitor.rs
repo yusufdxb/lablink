@@ -476,7 +476,7 @@ async fn check_via(state: &State, name: &str, plan: &CheckPlan, gw: &str) {
                 Duration::from_secs(10),
             )
             .await;
-        let keys = lablink_ssh::parse_keyscan_output(&o.stdout);
+        let keys = lablink_core::ssh::parse_keyscan_output(&o.stdout);
         let scanned = if keys.is_empty() {
             Err(format!("no host keys returned through gateway '{gw}'"))
         } else {
@@ -540,7 +540,7 @@ pub async fn scan_keys(
                     Duration::from_secs(10),
                 )
                 .await;
-            let keys = lablink_ssh::parse_keyscan_output(&o.stdout);
+            let keys = lablink_core::ssh::parse_keyscan_output(&o.stdout);
             if keys.is_empty() {
                 Err(format!("no host keys returned through gateway '{gw}'"))
             } else {

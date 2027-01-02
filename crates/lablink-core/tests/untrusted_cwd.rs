@@ -3,7 +3,7 @@
 //! entry before the system directories, and the gateway hop's shell cannot
 //! find it either. One test per file: it changes this process's cwd and PATH.
 
-use lablink_ssh::{run_captured, KeyProof, OutputMode, Target};
+use lablink_core::ssh::{run_captured, KeyProof, OutputMode, Target};
 use std::path::Path;
 use std::time::Duration;
 
@@ -65,13 +65,13 @@ fn a_program_in_the_current_directory_is_never_run() {
         proxy_command: None,
     };
     let held = std::thread::spawn(move || listener.accept().map(|(s, _)| s));
-    let p = lablink_ssh::prove_host_key(&t, Duration::from_secs(3));
+    let p = lablink_core::ssh::prove_host_key(&t, Duration::from_secs(3));
     assert!(matches!(p, KeyProof::Inconclusive(_)), "{p:?}");
     assert!(!ran(), "the proof ran ./ssh");
     drop(held.join());
 
     t.proxy_command = Some("ssh -F /dev/null -o BatchMode=yes -p 1 -W %h:%p 127.0.0.1".into());
-    let p = lablink_ssh::prove_host_key(&t, Duration::from_secs(3));
+    let p = lablink_core::ssh::prove_host_key(&t, Duration::from_secs(3));
     assert!(matches!(p, KeyProof::Inconclusive(_)), "{p:?}");
     assert!(!ran(), "the gateway hop's shell ran ./ssh");
 }

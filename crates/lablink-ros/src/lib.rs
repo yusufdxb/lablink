@@ -35,7 +35,7 @@ pub use lablink_doctor::RemoteError;
 use lablink_core::client::{Client, ClientError};
 use lablink_core::model::ResolveResult;
 use lablink_core::protocol::Request;
-use lablink_ssh::{run_captured, OutputMode};
+use lablink_core::ssh::{run_captured, OutputMode};
 use std::time::Duration;
 
 /// Runs a script on a machine and returns its stdout. The production
@@ -110,7 +110,7 @@ fn pinned_keys(r: &ResolveResult) -> Vec<String> {
             let mut w = l.split_whitespace();
             let (name, kind, blob) = (w.next()?, w.next()?, w.next()?);
             (name.split(',').any(|n| n == alias))
-                .then(|| lablink_ssh::fingerprint_of_blob(kind, blob).ok())?
+                .then(|| lablink_core::ssh::fingerprint_of_blob(kind, blob).ok())?
         })
         .collect();
     v.sort();

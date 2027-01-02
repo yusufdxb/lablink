@@ -19,7 +19,7 @@ use lablink_core::client::{Client, ClientError};
 use lablink_core::exit;
 use lablink_core::model::*;
 use lablink_core::protocol::{DeviceChanges, ErrorCode, Request};
-use lablink_ssh::{build_args, push_remote_command, Mode, OutputMode, Target};
+use lablink_core::ssh::{build_args, push_remote_command, Mode, OutputMode, Target};
 use serde_json::json;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -1741,7 +1741,8 @@ fn cmd_ssh(
 ) -> R {
     use std::os::unix::process::CommandExt;
     for o in ssh_opts {
-        lablink_ssh::validate_ssh_opt(o).map_err(|m| Fail::new(exit::USAGE, "bad_request", m))?;
+        lablink_core::ssh::validate_ssh_opt(o)
+            .map_err(|m| Fail::new(exit::USAGE, "bad_request", m))?;
     }
     let (r, t) = resolve_target(client, device, user, force, false)?;
     let mut args = build_args(&t, &Mode::Interactive, ssh_opts);
@@ -1809,14 +1810,14 @@ fn cmd_exec(
     // the remote command; a terminal or --no-stdin keeps ssh's -n.
     let piped = !no_stdin && !std::io::stdin().is_terminal();
     if piped {
-        lablink_ssh::forward_stdin(&mut args);
+        lablink_core::ssh::forward_stdin(&mut args);
     }
     let mode = match (json, piped) {
         (true, true) => OutputMode::CaptureWithStdin,
         (true, false) => OutputMode::Capture,
         (false, _) => OutputMode::InheritAndCaptureStderr,
     };
-    let out = lablink_ssh::run_captured_interruptible(
+    let out = lablink_core::ssh::run_captured_interruptible(
         &t.binary,
         &args,
         Duration::from_secs(timeout),
@@ -1840,12 +1841,15 @@ fn cmd_exec(
     let interrupted = !out.timed_out && out.signal.is_some_and(|s| s == 2 || s == 15);
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     let failure = (code == exit::SSH_ERROR && !out.timed_out)
-        .then(|| lablink_ssh::classify_ssh_failure(&stderr));
+        .then(|| lablink_core::ssh::classify_ssh_failure(&stderr));
     let ssh_error = failure.as_ref().map(|f| f.describe());
     let advice = failure.as_ref().map(|f| f.advice(&r.name));
     let security_failure = matches!(
         failure,
-        Some(lablink_ssh::SshFailure::HostKeyChanged | lablink_ssh::SshFailure::HostKeyUnknown)
+        Some(
+            lablink_core::ssh::SshFailure::HostKeyChanged
+                | lablink_core::ssh::SshFailure::HostKeyUnknown
+        )
     );
     if security_failure {
         let _ = client.call(&Request::Set {

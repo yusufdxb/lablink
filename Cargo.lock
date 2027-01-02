@@ -1847,7 +1847,6 @@ dependencies = [
  "lablink-doctor",
  "lablink-ros",
  "lablink-setup",
- "lablink-ssh",
  "libc",
  "serde",
  "serde_json",
@@ -1858,10 +1857,12 @@ dependencies = [
 name = "lablink-core"
 version = "0.5.0"
 dependencies = [
+ "base64",
  "ipnet",
  "libc",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "yaml_serde",
@@ -1877,7 +1878,6 @@ dependencies = [
  "lablink-discovery",
  "lablink-ros",
  "lablink-setup",
- "lablink-ssh",
  "libc",
  "rusqlite",
  "serde",
@@ -1908,7 +1908,6 @@ name = "lablink-doctor"
 version = "0.5.0"
 dependencies = [
  "lablink-core",
- "lablink-ssh",
  "serde",
  "serde_json",
 ]
@@ -1921,7 +1920,6 @@ dependencies = [
  "cap-std",
  "futures-util",
  "lablink-core",
- "lablink-ssh",
  "libc",
  "russh-sftp",
  "serde",
@@ -1945,7 +1943,6 @@ dependencies = [
  "lablink-files",
  "lablink-ros",
  "lablink-setup",
- "lablink-ssh",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -1963,7 +1960,6 @@ dependencies = [
  "ipnet",
  "lablink-core",
  "lablink-doctor",
- "lablink-ssh",
  "libc",
  "serde",
  "serde_json",
@@ -1978,24 +1974,11 @@ dependencies = [
  "ipnet",
  "lablink-core",
  "lablink-doctor",
- "lablink-ssh",
  "libc",
  "serde",
  "serde_json",
  "tempfile",
  "yaml_serde",
-]
-
-[[package]]
-name = "lablink-ssh"
-version = "0.5.0"
-dependencies = [
- "base64",
- "lablink-core",
- "libc",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]

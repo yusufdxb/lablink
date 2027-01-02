@@ -538,7 +538,6 @@ Used by:
 - lablink-gui 0.5.0 (https://github.com/yusufdxb/lablink)
 - lablink-ros 0.5.0 (https://github.com/yusufdxb/lablink)
 - lablink-setup 0.5.0 (https://github.com/yusufdxb/lablink)
-- lablink-ssh 0.5.0 (https://github.com/yusufdxb/lablink)
 - lazy_static 1.5.1 (https://github.com/rust-lang-nursery/lazy-static.rs)
 - libc 0.2.191 (https://github.com/rust-lang/libc)
 - linebender_resource_handle 0.1.1 (https://github.com/linebender/raw_resource_handle)
@@ -6238,4 +6237,4 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-<!-- Cargo.lock sha256: 1e7dff255b94be1358072f5fe100a75a7abdcdb322cdc2b48f4c44dcbe749b0d -->
+<!-- Cargo.lock sha256: 192503baf008a0628a3c03ea4054d17a08b41123017ed2436e26d3fd71523110 -->

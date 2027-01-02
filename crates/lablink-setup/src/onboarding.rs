@@ -4,7 +4,7 @@ use lablink_core::client::Client;
 use lablink_core::config::{valid_name, valid_ssh_identity_path, valid_username};
 use lablink_core::model::{IdentityState, ResolveResult};
 use lablink_core::protocol::{DeviceChanges, Request};
-use lablink_ssh::{build_args, copy_id_args, Mode, Target};
+use lablink_core::ssh::{build_args, copy_id_args, Mode, Target};
 use serde::{Deserialize, Serialize};
 use std::io::{IsTerminal, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -280,7 +280,7 @@ pub fn pinned_target(client: &Client, plan: &Plan, dir: &Path) -> Result<Target,
         .filter(|l| l.split_whitespace().next() == Some(alias))
         .collect::<Vec<_>>()
         .join("\n");
-    let keys = lablink_ssh::parse_known_hosts_lines(&lines);
+    let keys = lablink_core::ssh::parse_known_hosts_lines(&lines);
     let mut actual = keys
         .iter()
         .map(|k| k.fingerprint.clone())
@@ -296,13 +296,13 @@ pub fn pinned_target(client: &Client, plan: &Plan, dir: &Path) -> Result<Target,
     let snapshot = dir.join("known_hosts");
     let entries = keys
         .into_iter()
-        .map(|k| lablink_ssh::KnownHostsEntry {
+        .map(|k| lablink_core::ssh::KnownHostsEntry {
             alias: alias.to_string(),
             key_type: k.key_type,
             public_key: k.public_key.unwrap(),
         })
         .collect::<Vec<_>>();
-    lablink_ssh::write_known_hosts(&snapshot, &entries).map_err(|e| e.to_string())?;
+    lablink_core::ssh::write_known_hosts(&snapshot, &entries).map_err(|e| e.to_string())?;
     t.known_hosts_file = Some(snapshot);
     // GUI onboarding is a direct connection with explicit identity. User
     // config is excluded below; arbitrary configured options aren't needed.

@@ -9,7 +9,7 @@ use lablink_core::model::{
     TrustReport,
 };
 use lablink_core::protocol::{DeviceChanges, Request};
-use lablink_ssh::{build_args, run_captured, Mode, OutputMode, Target};
+use lablink_core::ssh::{build_args, run_captured, Mode, OutputMode, Target};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -162,7 +162,7 @@ fn parse_update(exit: Option<i32>, out: &str, err: &str) -> Result<UpdateReport,
     })
 }
 
-fn run_update(args: &[&str]) -> Result<lablink_ssh::ExecOutput, String> {
+fn run_update(args: &[&str]) -> Result<lablink_core::ssh::ExecOutput, String> {
     let bin = crate::term::lablink_binary().map_err(|e| {
         format!(
             "The lablink program was not found.{}{e}",
@@ -567,7 +567,7 @@ fn run_remote(client: &Client, device: &str, command: &str) -> Result<RunResult,
         command: command.to_string(),
         batch: true,
     };
-    let args = build_args(&target, &mode, &lablink_ssh::automated_session_args());
+    let args = build_args(&target, &mode, &lablink_core::ssh::automated_session_args());
     let out = run_captured(
         &target.binary,
         &args,

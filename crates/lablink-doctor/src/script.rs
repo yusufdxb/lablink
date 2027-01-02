@@ -7,7 +7,7 @@
 
 use lablink_core::checks::CheckSpec;
 use lablink_core::net::PING_WAIT_1S;
-use lablink_ssh::shell_quote;
+use lablink_core::ssh::shell_quote;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::IpAddr;

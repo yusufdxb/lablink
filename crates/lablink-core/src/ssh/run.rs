@@ -73,7 +73,7 @@ pub struct ExecOutput {
     pub duration: Duration,
 }
 
-pub(crate) fn reader<R: Read + Send + 'static>(
+pub(in crate::ssh) fn reader<R: Read + Send + 'static>(
     r: Option<R>,
 ) -> Option<std::thread::JoinHandle<(Vec<u8>, bool)>> {
     reader_with_tee(r, false)
@@ -206,7 +206,7 @@ fn run_inner(
     interruptible: bool,
 ) -> std::io::Result<ExecOutput> {
     let _signals = interruptible.then(SignalHandlers::install).transpose()?;
-    let mut cmd = lablink_core::program::command(binary)?;
+    let mut cmd = crate::program::command(binary)?;
     cmd.args(args);
     match output {
         OutputMode::Capture => {
@@ -373,7 +373,7 @@ impl SshFailure {
     }
 }
 
-/// Result of a host-key possession check ([`crate::Mode::KeyProof`]).
+/// Result of a host-key possession check ([`crate::ssh::Mode::KeyProof`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyProof {
     /// The host completed the key exchange with the pinned key.
@@ -400,12 +400,12 @@ const SERVER_TEXT_MARKERS: &[&str] = &[
     "Their offer",
 ];
 
-/// Explain a [`crate::Mode::KeyProof`] run that did not prove possession
-/// (see [`crate::prove_host_key`]), from ssh's stderr at `LogLevel=INFO`.
+/// Explain a [`crate::ssh::Mode::KeyProof`] run that did not prove possession
+/// (see [`crate::ssh::prove_host_key`]), from ssh's stderr at `LogLevel=INFO`.
 /// Never returns [`KeyProof::Proven`]: possession is decided only from the
 /// bytes ssh sent, never from text. Server text is not trusted to explain
 /// anything either: any sign of it makes the result inconclusive.
-pub(crate) fn classify_unproven(stderr: &str, timed_out: bool) -> KeyProof {
+pub(in crate::ssh) fn classify_unproven(stderr: &str, timed_out: bool) -> KeyProof {
     if timed_out {
         return KeyProof::Inconclusive("timed out".into());
     }

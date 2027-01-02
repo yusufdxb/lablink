@@ -9,7 +9,7 @@
 //! moment it starts, so nothing stays on the robot, whatever happens. Where
 //! it cannot run, the Python relay does, and says why.
 
-use lablink_ssh::shell_quote;
+use lablink_core::ssh::shell_quote;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

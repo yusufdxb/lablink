@@ -2,8 +2,8 @@
 //! network interaction can be replaced by a deterministic fake in tests.
 
 use lablink_core::identity::HostKey;
+use lablink_core::ssh::{Mode, OutputMode, Target};
 use lablink_discovery::{IcmpOutcome, Snapshot, TcpOutcome};
-use lablink_ssh::{Mode, OutputMode, Target};
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -51,7 +51,11 @@ pub trait Prober: Send + Sync + 'static {
     fn auth(&self, target: Target, timeout: Duration) -> BoxFut<'_, AuthOutcome>;
     /// Does the host hold the pinned key? No credentials are offered
     /// (`Mode::KeyProof`).
-    fn key_proof(&self, target: Target, timeout: Duration) -> BoxFut<'_, lablink_ssh::KeyProof>;
+    fn key_proof(
+        &self,
+        target: Target,
+        timeout: Duration,
+    ) -> BoxFut<'_, lablink_core::ssh::KeyProof>;
     /// Resolve a hostname (`.local` via mDNS when enabled).
     fn resolve(&self, host: String, timeout: Duration) -> BoxFut<'_, Vec<IpAddr>>;
     /// Run a command on a verified device (service checks), BatchMode.
@@ -130,7 +134,7 @@ impl Prober for RealProber {
             ];
             let (out, keys) = tokio::task::spawn_blocking(move || {
                 complete_scan(|| {
-                    lablink_ssh::run_captured(
+                    lablink_core::ssh::run_captured(
                         &bin,
                         &args,
                         timeout + Duration::from_secs(2),
@@ -179,14 +183,14 @@ impl Prober for RealProber {
                         "-f".to_string(),
                         file.display().to_string(),
                     ];
-                    if let Ok(o) = lablink_ssh::run_captured(
+                    if let Ok(o) = lablink_core::ssh::run_captured(
                         &bin,
                         &args,
                         Duration::from_secs(5),
                         OutputMode::Capture,
                         true,
                     ) {
-                        keys.extend(lablink_ssh::parse_known_hosts_lines(
+                        keys.extend(lablink_core::ssh::parse_known_hosts_lines(
                             &String::from_utf8_lossy(&o.stdout),
                         ));
                     }
@@ -200,14 +204,20 @@ impl Prober for RealProber {
         })
     }
 
-    fn key_proof(&self, target: Target, timeout: Duration) -> BoxFut<'_, lablink_ssh::KeyProof> {
-        use lablink_ssh::KeyProof;
+    fn key_proof(
+        &self,
+        target: Target,
+        timeout: Duration,
+    ) -> BoxFut<'_, lablink_core::ssh::KeyProof> {
+        use lablink_core::ssh::KeyProof;
         Box::pin(async move {
             let Ok(_slot) = self.ssh_slots.acquire().await else {
                 return KeyProof::Inconclusive("shutting down".into());
             };
-            match tokio::task::spawn_blocking(move || lablink_ssh::prove_host_key(&target, timeout))
-                .await
+            match tokio::task::spawn_blocking(move || {
+                lablink_core::ssh::prove_host_key(&target, timeout)
+            })
+            .await
             {
                 Ok(p) => p,
                 Err(e) => KeyProof::Inconclusive(e.to_string()),
@@ -221,10 +231,10 @@ impl Prober for RealProber {
             let Ok(_slot) = self.ssh_slots.acquire().await else {
                 return AuthOutcome::Error("shutting down".into());
             };
-            let args = lablink_ssh::build_args(&target, &Mode::AuthProbe, &[]);
+            let args = lablink_core::ssh::build_args(&target, &Mode::AuthProbe, &[]);
             let bin = target.binary.clone();
             let res = tokio::task::spawn_blocking(move || {
-                lablink_ssh::run_captured(&bin, &args, timeout, OutputMode::Capture, true)
+                lablink_core::ssh::run_captured(&bin, &args, timeout, OutputMode::Capture, true)
             })
             .await;
             match res {
@@ -239,14 +249,18 @@ impl Prober for RealProber {
                 }
                 Ok(Ok(o)) if o.timed_out => AuthOutcome::Error("ssh login check timed out".into()),
                 Ok(Ok(o)) => {
-                    match lablink_ssh::classify_ssh_failure(&String::from_utf8_lossy(&o.stderr)) {
-                        f @ lablink_ssh::SshFailure::AuthFailed { password_only } => {
+                    match lablink_core::ssh::classify_ssh_failure(&String::from_utf8_lossy(
+                        &o.stderr,
+                    )) {
+                        f @ lablink_core::ssh::SshFailure::AuthFailed { password_only } => {
                             AuthOutcome::Rejected {
                                 password_only,
                                 detail: f.describe(),
                             }
                         }
-                        lablink_ssh::SshFailure::HostKeyChanged => AuthOutcome::HostKeyChanged,
+                        lablink_core::ssh::SshFailure::HostKeyChanged => {
+                            AuthOutcome::HostKeyChanged
+                        }
                         f => AuthOutcome::Error(f.describe()),
                     }
                 }
@@ -277,19 +291,19 @@ impl Prober for RealProber {
             let Ok(_slot) = self.ssh_slots.acquire().await else {
                 return ExecOutcome::default();
             };
-            let mut args = lablink_ssh::build_args(
+            let mut args = lablink_core::ssh::build_args(
                 &target,
                 &Mode::Exec {
                     command,
                     batch: true,
                 },
-                &lablink_ssh::automated_session_args(),
+                &lablink_core::ssh::automated_session_args(),
             );
             // Like the auth probe: reuse a user ControlMaster, never create one.
             args.splice(0..0, ["-o".to_string(), "ControlMaster=no".to_string()]);
             let bin = target.binary.clone();
             match tokio::task::spawn_blocking(move || {
-                lablink_ssh::run_captured(&bin, &args, timeout, OutputMode::Capture, true)
+                lablink_core::ssh::run_captured(&bin, &args, timeout, OutputMode::Capture, true)
             })
             .await
             {
@@ -335,12 +349,12 @@ impl RealProber {
 /// the pinned key, so such a scan is repeated (at most twice). Keys of
 /// different scans are never mixed.
 fn complete_scan(
-    mut scan: impl FnMut() -> std::io::Result<lablink_ssh::ExecOutput>,
-) -> std::io::Result<(lablink_ssh::ExecOutput, Vec<HostKey>)> {
-    let mut best: Option<(lablink_ssh::ExecOutput, Vec<HostKey>)> = None;
+    mut scan: impl FnMut() -> std::io::Result<lablink_core::ssh::ExecOutput>,
+) -> std::io::Result<(lablink_core::ssh::ExecOutput, Vec<HostKey>)> {
+    let mut best: Option<(lablink_core::ssh::ExecOutput, Vec<HostKey>)> = None;
     for n in 1..=3 {
         let out = scan()?;
-        let keys = lablink_ssh::parse_keyscan_output(&String::from_utf8_lossy(&out.stdout));
+        let keys = lablink_core::ssh::parse_keyscan_output(&String::from_utf8_lossy(&out.stdout));
         let err = String::from_utf8_lossy(&out.stderr);
         let partial = !keys.is_empty()
             && err.lines().any(|l| {
@@ -353,7 +367,7 @@ fn complete_scan(
         if !partial || n == 3 {
             break;
         }
-        std::thread::sleep(lablink_ssh::next_try(n));
+        std::thread::sleep(lablink_core::ssh::next_try(n));
     }
     Ok(best.expect("at least one scan"))
 }
@@ -362,8 +376,8 @@ fn complete_scan(
 mod scan_tests {
     use super::*;
 
-    fn out(stdout: &str, stderr: &str) -> lablink_ssh::ExecOutput {
-        lablink_ssh::ExecOutput {
+    fn out(stdout: &str, stderr: &str) -> lablink_core::ssh::ExecOutput {
+        lablink_core::ssh::ExecOutput {
             exit_code: Some(0),
             signal: None,
             stdout: stdout.into(),
@@ -379,7 +393,7 @@ mod scan_tests {
     fn a_scan_the_server_cut_short_is_repeated_and_never_mixed() {
         const ED: &str =
             "h ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJjJdPZmyZPCnaXLkxqG1pqYyIYWYwLyqG3H8nD1Rr0c\n";
-        assert_eq!(lablink_ssh::parse_keyscan_output(ED).len(), 1);
+        assert_eq!(lablink_core::ssh::parse_keyscan_output(ED).len(), 1);
         let closed = "10.0.0.1: Connection closed by remote host\n";
         let mut n = 0;
         let r = complete_scan(|| {

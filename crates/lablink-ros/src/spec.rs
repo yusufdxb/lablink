@@ -4,7 +4,7 @@
 //! from it, so a changed address only needs a new rendering.
 
 use crate::script::{QueryEnv, UNSET};
-use lablink_ssh::shell_quote;
+use lablink_core::ssh::shell_quote;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;

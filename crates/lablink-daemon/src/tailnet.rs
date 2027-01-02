@@ -8,10 +8,10 @@ use crate::state::State;
 use crate::tailscale_cli;
 use lablink_core::config::TailnetConfig;
 use lablink_core::identity::HostKey;
+use lablink_core::ssh::{run_captured, OutputMode};
 use lablink_core::tailnet::{parse_status, scope, unscoped, Snapshot};
 use lablink_core::time::now_ms;
 use lablink_discovery::{IcmpOutcome, TcpOutcome};
-use lablink_ssh::{run_captured, OutputMode};
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
@@ -363,7 +363,7 @@ fn relay_keyscan(
         r
     })
     .map_err(|e| format!("cannot run ssh-keyscan: {e}"))?;
-    let keys = lablink_ssh::parse_keyscan_output(&String::from_utf8_lossy(&out.stdout));
+    let keys = lablink_core::ssh::parse_keyscan_output(&String::from_utf8_lossy(&out.stdout));
     if keys.is_empty() {
         Err("no host keys returned".into())
     } else {

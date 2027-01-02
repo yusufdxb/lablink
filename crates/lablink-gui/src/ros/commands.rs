@@ -278,11 +278,11 @@ fn list_topics(device: &str) -> Result<Vec<String>, String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let out = lablink_ssh::run_captured(
+    let out = lablink_core::ssh::run_captured(
         &bin.to_string_lossy(),
         &args,
         std::time::Duration::from_secs(40),
-        lablink_ssh::OutputMode::Capture,
+        lablink_core::ssh::OutputMode::Capture,
         true,
     )
     .map_err(|e| failed(&e.to_string()))?;

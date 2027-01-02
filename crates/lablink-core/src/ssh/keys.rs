@@ -1,8 +1,8 @@
 //! Parsing `ssh-keyscan` / `ssh-keygen -F` output and writing LabLink's own
 //! known_hosts file.
 
-use crate::fingerprint::fingerprint_of_blob;
-use lablink_core::identity::HostKey;
+use crate::identity::HostKey;
+use crate::ssh::fingerprint::fingerprint_of_blob;
 use std::io::Write;
 use std::path::Path;
 
@@ -92,7 +92,7 @@ pub fn write_known_hosts(path: &Path, entries: &[KnownHostsEntry]) -> std::io::R
     use std::os::unix::fs::OpenOptionsExt;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
-    if let Some(why) = lablink_core::paths::writable_by_others(dir) {
+    if let Some(why) = crate::paths::writable_by_others(dir) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!("refusing to write {}: {why}", path.display()),
@@ -193,7 +193,7 @@ mod tests {
             {
                 let blob = k.public_key.as_deref().unwrap();
                 assert_eq!(
-                    crate::fingerprint::fingerprint_of_blob(&k.key_type, blob).as_deref(),
+                    crate::ssh::fingerprint::fingerprint_of_blob(&k.key_type, blob).as_deref(),
                     Ok(k.fingerprint.as_str())
                 );
             }

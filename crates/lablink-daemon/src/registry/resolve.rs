@@ -217,9 +217,9 @@ impl Registry {
                     gt.options.insert("ControlPath".into(), "none".into());
                 }
                 Some(if for_files {
-                    lablink_ssh::proxy_command_through_files(&gt)
+                    lablink_core::ssh::proxy_command_through_files(&gt)
                 } else {
-                    lablink_ssh::proxy_command_through(&gt, batch_jump)
+                    lablink_core::ssh::proxy_command_through(&gt, batch_jump)
                 })
             }
             None => match (self.tailnet_at(ip), lablink_core::tailnet::unscoped(ip)) {
@@ -256,7 +256,7 @@ impl Registry {
                     .iter()
                     .map(|p| p.fingerprint.as_str())
                     .collect();
-                lablink_ssh::control_path(dir, a, &pins)
+                lablink_core::ssh::control_path(dir, a, &pins)
             }
             _ => None,
         };

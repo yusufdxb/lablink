@@ -11,8 +11,8 @@ use ipnet::IpNet;
 use lablink_core::client::Client;
 use lablink_core::config::Config;
 use lablink_core::identity::HostKey;
+use lablink_core::ssh::Target;
 use lablink_discovery::{IcmpOutcome, Interface, NeighState, Neighbor, Snapshot, TcpOutcome};
-use lablink_ssh::Target;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -260,8 +260,12 @@ impl Prober for FakeNet {
         Box::pin(async move { k })
     }
 
-    fn key_proof(&self, target: Target, _timeout: Duration) -> BoxFut<'_, lablink_ssh::KeyProof> {
-        use lablink_ssh::KeyProof;
+    fn key_proof(
+        &self,
+        target: Target,
+        _timeout: Duration,
+    ) -> BoxFut<'_, lablink_core::ssh::KeyProof> {
+        use lablink_core::ssh::KeyProof;
         let ip: IpAddr = target.ip.parse().unwrap();
         self.log("key_proof", ip);
         let h = self.round(ip, false);
@@ -387,7 +391,8 @@ pub fn fake_key(seed: &str) -> HostKey {
     }
     blob.extend_from_slice(&k);
     let b64 = encode_b64(&blob);
-    let fingerprint = lablink_ssh::fingerprint_of_blob("ssh-ed25519", &b64).expect("valid blob");
+    let fingerprint =
+        lablink_core::ssh::fingerprint_of_blob("ssh-ed25519", &b64).expect("valid blob");
     HostKey {
         key_type: "ssh-ed25519".into(),
         fingerprint,

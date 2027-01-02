@@ -11,6 +11,5 @@ publish.workspace = true
 
 [dependencies]
 lablink-core.workspace = true
-lablink-ssh.workspace = true
 serde.workspace = true
 serde_json.workspace = true

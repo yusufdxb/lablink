@@ -153,7 +153,7 @@ impl Action {
                 {
                     return Err("invalid file name".into());
                 }
-                let q = lablink_ssh::shell_quote(content);
+                let q = lablink_core::ssh::shell_quote(content);
                 let dir = "$HOME/.local/state/lablink/ros-env";
                 Ok(Scripts {
                     query: format!("if [ -e \"{dir}/{name}\" ]; then echo @@present; else echo @@absent; fi\necho @@ok\n"),

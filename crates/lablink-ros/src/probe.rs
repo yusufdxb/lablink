@@ -12,7 +12,7 @@
 use crate::script::{valid_topic, QueryEnv, END};
 use crate::spec::{port_range, EnvSpec};
 use crate::{Remote, RemoteError};
-use lablink_ssh::shell_quote;
+use lablink_core::ssh::shell_quote;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;

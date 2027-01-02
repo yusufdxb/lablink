@@ -502,7 +502,8 @@ pub async fn ensure_known_hosts(state: &State) {
         reg.known_hosts_entries()
     };
     let path = state.paths.known_hosts.clone();
-    match tokio::task::spawn_blocking(move || lablink_ssh::write_known_hosts(&path, &entries)).await
+    match tokio::task::spawn_blocking(move || lablink_core::ssh::write_known_hosts(&path, &entries))
+        .await
     {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {

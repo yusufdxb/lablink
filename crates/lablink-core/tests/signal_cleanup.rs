@@ -1,5 +1,5 @@
 //! Signals are delivered to isolated test subprocesses, never the test runner.
-use lablink_ssh::{run_captured_interruptible, OutputMode};
+use lablink_core::ssh::{run_captured_interruptible, OutputMode};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

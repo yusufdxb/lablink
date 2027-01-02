@@ -1,6 +1,6 @@
 //! Argument construction for the OpenSSH client.
 
-use lablink_core::model::{IdentityState, ResolveResult};
+use crate::model::{IdentityState, ResolveResult};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -68,7 +68,7 @@ pub enum Mode {
     /// Proof that the host holds the pinned host key, with no credentials:
     /// a fresh connection (never a ControlMaster, which would skip the key
     /// exchange) with every authentication method off, carried over ssh's
-    /// stdin/stdout (`ProxyCommand=-`) by [`crate::prove_host_key`], which
+    /// stdin/stdout (`ProxyCommand=-`) by [`crate::ssh::prove_host_key`], which
     /// decides from the bytes ssh itself sends, never from printed text.
     KeyProof,
     /// Binary SFTP subsystem on a fresh, noninteractive connection.
@@ -114,11 +114,11 @@ fn supports_option(binary: &str, setting: &str) -> bool {
     // -F /dev/null: no config file is read, so a `Match` block that only
     // breaks this probe cannot make LabLink leave the option out.
     let args: Vec<String> = option_probe_args(setting).map(String::from).into();
-    let out = crate::run::run_captured(
+    let out = crate::ssh::run::run_captured(
         binary,
         &args,
         std::time::Duration::from_secs(5),
-        crate::run::OutputMode::Capture,
+        crate::ssh::run::OutputMode::Capture,
         true,
     );
     match out.ok().as_ref().and_then(probe_verdict) {
@@ -134,7 +134,7 @@ fn supports_option(binary: &str, setting: &str) -> bool {
 
 /// What an option probe proved: supported (exit 0), unsupported (OpenSSH's
 /// own "Bad configuration option"), or nothing.
-fn probe_verdict(o: &crate::run::ExecOutput) -> Option<bool> {
+fn probe_verdict(o: &crate::ssh::run::ExecOutput) -> Option<bool> {
     if o.exit_code == Some(0) && !o.timed_out {
         return Some(true);
     }
@@ -453,12 +453,12 @@ pub fn copy_id_args(t: &Target, pubkey: &std::path::Path) -> Result<Vec<String>,
     }
     if !pubkey
         .to_str()
-        .is_some_and(lablink_core::config::valid_ssh_identity_path)
+        .is_some_and(crate::config::valid_ssh_identity_path)
         || t.ip.parse::<std::net::IpAddr>().is_err()
-        || !lablink_core::config::valid_hostname(&t.ssh_host)
+        || !crate::config::valid_hostname(&t.ssh_host)
         || t.username
             .as_deref()
-            .is_some_and(|u| !lablink_core::config::valid_username(u))
+            .is_some_and(|u| !crate::config::valid_username(u))
     {
         return Err("unsafe SSH target or public-key path".into());
     }
@@ -1079,7 +1079,7 @@ mod tests {
 
     #[test]
     fn only_openssh_s_own_answer_leaves_an_option_out() {
-        let o = |code: Option<i32>, err: &str, timed_out: bool| crate::run::ExecOutput {
+        let o = |code: Option<i32>, err: &str, timed_out: bool| crate::ssh::run::ExecOutput {
             exit_code: code,
             signal: None,
             stdout: Vec::new(),
@@ -1110,7 +1110,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("ssh");
 
-        lablink_core::program::write_executable(
+        crate::program::write_executable(
             &fake,
             "#!/bin/sh\necho 'ssh: connect: Resource temporarily unavailable' >&2\nexit 255\n",
             0o755,
@@ -1150,8 +1150,8 @@ mod tests {
             ssh_host: "jetson-a".into(),
             username: None,
             identity: IdentityState::Mismatch,
-            color: lablink_core::model::Color::Red,
-            network: lablink_core::model::NetworkState::Online,
+            color: crate::model::Color::Red,
+            network: crate::model::NetworkState::Online,
             host_key_alias: None,
             known_hosts_file: None,
             ssh_binary: "ssh".into(),
@@ -1177,8 +1177,8 @@ mod tests {
             ssh_host: "jetson-a".into(),
             username: None,
             identity: IdentityState::Verified,
-            color: lablink_core::model::Color::Green,
-            network: lablink_core::model::NetworkState::Online,
+            color: crate::model::Color::Green,
+            network: crate::model::NetworkState::Online,
             host_key_alias: Some("lablink.site-alpha.jetson-a".into()),
             known_hosts_file: Some("/s/known_hosts".into()),
             ssh_binary: "ssh".into(),

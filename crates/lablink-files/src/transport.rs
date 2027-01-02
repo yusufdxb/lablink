@@ -1,12 +1,12 @@
 //! OpenSSH owns SSH. russh-sftp only parses the SFTP v3 stream on its pipes.
 use crate::records::{self, Entry, Record};
 use crate::{fs, Error, Kind, Result};
+use lablink_core::ssh::{build_args, Mode, Target};
 use lablink_core::{
     client::Client,
     model::{IdentityState, ResolveResult},
     protocol::Request,
 };
-use lablink_ssh::{build_args, Mode, Target};
 use russh_sftp::client::{Config, RawSftpSession};
 use russh_sftp::protocol::FileAttributes;
 use serde::{Deserialize, Serialize};

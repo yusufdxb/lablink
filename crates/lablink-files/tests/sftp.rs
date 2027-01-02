@@ -1906,7 +1906,7 @@ fn files_connection_refuses_inherited_local_command() {
         &config,
         format!(
             "Host fixture\n  PermitLocalCommand yes\n  ForwardX11 yes\n  LocalCommand touch {}\n",
-            lablink_ssh::shell_quote(marker.to_str().unwrap())
+            lablink_core::ssh::shell_quote(marker.to_str().unwrap())
         ),
     )
     .unwrap();
@@ -1915,7 +1915,7 @@ fn files_connection_refuses_inherited_local_command() {
         &binary,
         format!(
             "#!/bin/sh\nexec ssh -F {} \"$@\"\n",
-            lablink_ssh::shell_quote(config.to_str().unwrap())
+            lablink_core::ssh::shell_quote(config.to_str().unwrap())
         ),
         0o700,
     )
@@ -1982,7 +1982,7 @@ fn inherited_known_hosts_command_cannot_bypass_a_wrong_pin() {
         &config,
         format!(
             "Host fixture\n  KnownHostsCommand /bin/cat {}\n  VerifyHostKeyDNS yes\n",
-            lablink_ssh::shell_quote(correct_hosts.to_str().unwrap())
+            lablink_core::ssh::shell_quote(correct_hosts.to_str().unwrap())
         ),
     )
     .unwrap();
@@ -1991,7 +1991,7 @@ fn inherited_known_hosts_command_cannot_bypass_a_wrong_pin() {
         &binary,
         format!(
             "#!/bin/sh\nexec ssh -F {} \"$@\"\n",
-            lablink_ssh::shell_quote(config.to_str().unwrap())
+            lablink_core::ssh::shell_quote(config.to_str().unwrap())
         ),
         0o700,
     )

@@ -39,7 +39,7 @@ fn a_hop_that_leaves_a_process_behind_leaks_nothing() {
         ),
     )
     .unwrap();
-    let t = lablink_ssh::Target {
+    let t = lablink_core::ssh::Target {
         binary: "ssh".into(),
         ip: "127.0.0.1".into(),
         port: 22,
@@ -53,13 +53,16 @@ fn a_hop_that_leaves_a_process_behind_leaks_nothing() {
     };
     let timeout = Duration::from_secs(2);
     // Warm-up: the first call caches ssh's option support.
-    let _ = lablink_ssh::prove_host_key(&t, timeout);
+    let _ = lablink_core::ssh::prove_host_key(&t, timeout);
     assert!(escaped.exists(), "the hop left no process behind to test");
     let before = open_fds();
     for _ in 0..3 {
         let start = Instant::now();
-        let p = lablink_ssh::prove_host_key(&t, timeout);
-        assert!(matches!(p, lablink_ssh::KeyProof::Inconclusive(_)), "{p:?}");
+        let p = lablink_core::ssh::prove_host_key(&t, timeout);
+        assert!(
+            matches!(p, lablink_core::ssh::KeyProof::Inconclusive(_)),
+            "{p:?}"
+        );
         assert!(
             start.elapsed() < timeout + Duration::from_secs(3),
             "{:?}",

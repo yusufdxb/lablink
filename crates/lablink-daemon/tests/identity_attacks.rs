@@ -6,10 +6,10 @@
 use lablink_core::config::Config;
 use lablink_core::identity::{HostKey, Observation};
 use lablink_core::model::{IdentityState, PortState};
+use lablink_core::ssh::KeyProof;
 use lablink_daemon::registry::{ProbeReport, Registry, UserKnown};
 use lablink_daemon::testing::fake_key;
 use lablink_discovery::{Interface, NeighState, Neighbor, Snapshot};
-use lablink_ssh::KeyProof;
 use std::net::IpAddr;
 use std::time::Duration;
 

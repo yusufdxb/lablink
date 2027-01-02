@@ -16,10 +16,10 @@ use lablink_core::model::{
     Color, DeviceStatus, PortState, ResolveResult, StatusReport, SCHEMA_VERSION,
 };
 use lablink_core::protocol::{ErrorCode, Request};
-use lablink_core::{exit, printable};
-use lablink_ssh::{
+use lablink_core::ssh::{
     build_args, classify_ssh_failure, run_captured, shell_quote, Mode, OutputMode, Target,
 };
+use lablink_core::{exit, printable};
 use script::{build_script, evaluate, parse_sections, ScriptEntry, Section};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -361,7 +361,7 @@ pub enum Outcome {
 /// True when ssh's stderr describes a machine that did not answer, as opposed
 /// to one that answered and refused (auth, host key, connection refused).
 pub fn is_unreachable_failure(stderr: &str) -> bool {
-    use lablink_ssh::SshFailure as F;
+    use lablink_core::ssh::SshFailure as F;
     match classify_ssh_failure(stderr) {
         F::Timeout | F::NoRoute => true,
         F::Other(_) => {
@@ -862,7 +862,7 @@ fn session(
             command: format!("sh -c {}", shell_quote(&script)),
             batch: true,
         },
-        &lablink_ssh::automated_session_args(),
+        &lablink_core::ssh::automated_session_args(),
     );
     let out = match run_captured(&t.binary, &args, timeout, OutputMode::Capture, true) {
         Ok(o) => o,
@@ -971,7 +971,7 @@ fn pinned_command(
             command: format!("sh -c {}", shell_quote(script)),
             batch: true,
         },
-        &lablink_ssh::automated_session_args(),
+        &lablink_core::ssh::automated_session_args(),
     );
     Ok((t.binary.clone(), args))
 }
@@ -984,7 +984,7 @@ pub fn pinned_stream_command(
     script: &str,
 ) -> Result<(String, Vec<String>), RemoteError> {
     let (bin, mut args) = pinned_command(client, device, script)?;
-    lablink_ssh::forward_stdin(&mut args);
+    lablink_core::ssh::forward_stdin(&mut args);
     Ok((bin, args))
 }
 
@@ -1011,11 +1011,11 @@ pub fn run_pinned_script(
         let again = tries < 5
             && out.exit_code == Some(255)
             && out.stdout.is_empty()
-            && lablink_ssh::dropped_before_login(&String::from_utf8_lossy(&out.stderr));
+            && lablink_core::ssh::dropped_before_login(&String::from_utf8_lossy(&out.stderr));
         if !again {
             break out;
         }
-        std::thread::sleep(lablink_ssh::next_try(tries));
+        std::thread::sleep(lablink_core::ssh::next_try(tries));
     };
     if out.timed_out {
         return Err(RemoteError::TimedOut(format!(

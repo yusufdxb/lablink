@@ -1,4 +1,4 @@
-//! The host-key possession proof ([`crate::Mode::KeyProof`]).
+//! The host-key possession proof ([`crate::ssh::Mode::KeyProof`]).
 //!
 //! `ssh-keyscan` shows public keys, which anyone can copy. The proof shows
 //! that the host at an address holds the *private* key, and it never decides
@@ -18,8 +18,8 @@
 //! is attempted and no credential is ever offered. ssh's stderr is read only
 //! to explain a proof that did not succeed.
 
-use crate::command::{build_args, Mode, Target};
-use crate::run::{classify_unproven, reader, KeyProof};
+use crate::ssh::command::{build_args, Mode, Target};
+use crate::ssh::run::{classify_unproven, reader, KeyProof};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::os::fd::OwnedFd;
@@ -39,7 +39,7 @@ const MAX_IDENT: usize = 255;
 
 /// What the client side of the connection has shown so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Seen {
+pub(in crate::ssh) enum Seen {
     More,
     NewKeys,
     /// Not the start of an SSH-2 connection: never a proof.
@@ -50,16 +50,16 @@ pub(crate) enum Seen {
 /// packets of the first key exchange (`uint32 length`, `byte padding`,
 /// payload, padding; no MAC before the first `NEWKEYS`).
 #[derive(Debug, Default)]
-pub(crate) struct ClientWatch {
+pub(in crate::ssh) struct ClientWatch {
     buf: Vec<u8>,
     ident_done: bool,
     done: Option<Seen>,
     /// Complete packets ssh has sent (KEXINIT, then its key-exchange init).
-    pub(crate) packets: usize,
+    pub(in crate::ssh) packets: usize,
 }
 
 impl ClientWatch {
-    pub(crate) fn feed(&mut self, data: &[u8]) -> Seen {
+    pub(in crate::ssh) fn feed(&mut self, data: &[u8]) -> Seen {
         if let Some(s) = self.done {
             return s;
         }
@@ -156,7 +156,7 @@ impl Transport {
                 let theirs_in = OwnedFd::from(theirs.try_clone().map_err(fail)?);
                 // The hop's `ssh` is looked up like LabLink's own.
                 Command::new("/bin/sh")
-                    .env("PATH", lablink_core::program::search_path())
+                    .env("PATH", crate::program::search_path())
                     .arg("-c")
                     .arg(format!("exec {cmd}"))
                     .stdin(Stdio::from(theirs_in))
@@ -193,8 +193,12 @@ impl Transport {
 }
 
 /// Expand the `%h`, `%p` and `%%` tokens of a ProxyCommand built by
-/// [`crate::proxy_command_through`] the way ssh would.
-pub(crate) fn expand_proxy_tokens(cmd: &str, host: &str, port: u16) -> Result<String, String> {
+/// [`crate::ssh::proxy_command_through`] the way ssh would.
+pub(in crate::ssh) fn expand_proxy_tokens(
+    cmd: &str,
+    host: &str,
+    port: u16,
+) -> Result<String, String> {
     let mut out = String::with_capacity(cmd.len());
     let mut it = cmd.chars();
     while let Some(c) = it.next() {
@@ -229,7 +233,7 @@ fn kill_group(pid: u32) {
 /// Passed first as `HostKeyAlgorithms`, so a list from a config file (which
 /// stops OpenSSH preferring known key types) or a certificate algorithm can
 /// never make the proof offer a type that is not pinned.
-pub(crate) fn pinned_algorithms(known_hosts: &str, alias: &str) -> Vec<String> {
+pub(in crate::ssh) fn pinned_algorithms(known_hosts: &str, alias: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in known_hosts.lines() {
         let mut f = line.split_whitespace();
@@ -301,7 +305,7 @@ pub fn prove_host_key(t: &Target, timeout: Duration) -> KeyProof {
         format!("HostKeyAlgorithms={}", algorithms.join(",")),
     ];
     args.extend(build_args(t, &Mode::KeyProof, &[]));
-    let spawned = lablink_core::program::command(&t.binary).and_then(|mut c| {
+    let spawned = crate::program::command(&t.binary).and_then(|mut c| {
         c.args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -548,7 +552,7 @@ mod tests {
                 let binary = dir.path().join("fake-ssh");
                 let _ = std::fs::remove_file(&binary); // of the case before
 
-                lablink_core::program::write_executable(&binary, format!("#!/bin/sh\nprintf '%b' '{octal}'\nprintf '%s\\n' '{stderr}' >&2\nexit 255\n"), 0o755).unwrap();
+                crate::program::write_executable(&binary, format!("#!/bin/sh\nprintf '%b' '{octal}'\nprintf '%s\\n' '{stderr}' >&2\nexit 255\n"), 0o755).unwrap();
                 let t = Target {
                     binary: binary.display().to_string(),
                     ip: "127.0.0.1".into(),

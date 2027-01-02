@@ -4,7 +4,7 @@
 use crate::{resolve_target, shown, Fail, R};
 use lablink_core::client::Client;
 use lablink_core::exit;
-use lablink_ssh::{scp_args, ScpPath};
+use lablink_core::ssh::{scp_args, ScpPath};
 
 /// scp's own options, from `lablink scp` flags (never user text). `quiet`
 /// only hides LabLink's line: scp's -q would also hide ssh's host-key errors.

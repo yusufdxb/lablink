@@ -10,7 +10,7 @@
 
 use crate::script::{ENCLAVE, END};
 use crate::spec::EnvSpec;
-use lablink_ssh::shell_quote;
+use lablink_core::ssh::shell_quote;
 use std::collections::BTreeMap;
 use std::path::Path;
 

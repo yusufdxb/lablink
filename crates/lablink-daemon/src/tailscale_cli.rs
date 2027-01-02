@@ -28,7 +28,7 @@ pub use macos::{find, last_found};
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
-    use lablink_ssh::{run_captured, OutputMode};
+    use lablink_core::ssh::{run_captured, OutputMode};
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::sync::Mutex;

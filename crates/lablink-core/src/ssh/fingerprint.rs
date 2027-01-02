@@ -53,7 +53,7 @@ mod tests {
         let fp = fingerprint_of_blob("ssh-ed25519", ED25519_BLOB).unwrap();
         assert!(fp.starts_with("SHA256:"));
         assert_eq!(fp.len(), 7 + 43);
-        assert!(lablink_core::config::valid_fingerprint(&fp));
+        assert!(crate::config::valid_fingerprint(&fp));
     }
 
     #[test]

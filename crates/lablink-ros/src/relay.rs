@@ -10,7 +10,7 @@
 use crate::helper::Helper;
 use crate::script::QueryEnv;
 use crate::spec::{EnvSpec, Runtime};
-use lablink_ssh::shell_quote;
+use lablink_core::ssh::shell_quote;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;

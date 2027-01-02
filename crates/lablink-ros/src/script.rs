@@ -4,7 +4,7 @@
 //! shell-quoted.
 
 use crate::env::{valid_distro, valid_path, valid_range, valid_rmw, RosEnv};
-use lablink_ssh::shell_quote;
+use lablink_core::ssh::shell_quote;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

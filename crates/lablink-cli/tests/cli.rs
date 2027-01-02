@@ -1293,7 +1293,7 @@ fn doctor_runs_read_only_checks_through_the_exec_path() {
     assert!(args.iter().any(|a| a.starts_with("sh -c ")), "{args:?}");
     // An automated session never forwards the agent, X11 or ports, whatever
     // the user's ~/.ssh/config says.
-    for o in lablink_ssh::AUTOMATED_SESSION_OPTIONS {
+    for o in lablink_core::ssh::AUTOMATED_SESSION_OPTIONS {
         assert!(args.iter().any(|a| a == o), "{o} missing from {args:?}");
     }
 

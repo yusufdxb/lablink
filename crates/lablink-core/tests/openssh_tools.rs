@@ -89,7 +89,7 @@ fn fingerprint_agrees_with_ssh_keygen() {
         assert!(st.success());
         let pubtext = std::fs::read_to_string(key.with_file_name(format!("k_{kt}.pub"))).unwrap();
         let f: Vec<&str> = pubtext.split_whitespace().collect();
-        let ours = lablink_ssh::fingerprint_of_blob(f[0], f[1]).unwrap();
+        let ours = lablink_core::ssh::fingerprint_of_blob(f[0], f[1]).unwrap();
         let out = Command::new("ssh-keygen")
             .arg("-lf")
             .arg(key.with_file_name(format!("k_{kt}.pub")))
@@ -145,11 +145,12 @@ fn known_hosts_lookup_via_ssh_keygen() {
             .arg(&kh)
             .output()
             .unwrap();
-        let keys = lablink_ssh::parse_known_hosts_lines(&String::from_utf8_lossy(&out.stdout));
+        let keys =
+            lablink_core::ssh::parse_known_hosts_lines(&String::from_utf8_lossy(&out.stdout));
         assert_eq!(keys.len(), 1, "{host}");
         assert_eq!(
             keys[0].fingerprint,
-            lablink_ssh::fingerprint_of_blob(f[0], f[1]).unwrap()
+            lablink_core::ssh::fingerprint_of_blob(f[0], f[1]).unwrap()
         );
     }
 }
@@ -229,10 +230,10 @@ fn have_openssh_server() -> bool {
 }
 
 /// A target pinned to `key` (a `type base64` string) under `lablink.t.dev`.
-fn pinned(d: &std::path::Path, port: u16, key: &str) -> lablink_ssh::Target {
+fn pinned(d: &std::path::Path, port: u16, key: &str) -> lablink_core::ssh::Target {
     let kh = d.join(format!("kh_{}", key.len() + port as usize + rand_suffix()));
     std::fs::write(&kh, format!("lablink.t.dev {key}\n")).unwrap();
-    lablink_ssh::Target {
+    lablink_core::ssh::Target {
         binary: "ssh".into(),
         ip: "127.0.0.1".into(),
         port,
@@ -276,11 +277,12 @@ fn key_proof_against_a_real_sshd() {
     keygen(d, "hk");
     keygen(d, "other");
     let (_server, port) = sshd(d, "dev", "hk", "");
-    let held = lablink_ssh::prove_host_key(&pinned(d, port, &pubkey(d, "hk")), PROOF_TIMEOUT);
-    let other = lablink_ssh::prove_host_key(&pinned(d, port, &pubkey(d, "other")), PROOF_TIMEOUT);
-    assert_eq!(held, lablink_ssh::KeyProof::Proven);
+    let held = lablink_core::ssh::prove_host_key(&pinned(d, port, &pubkey(d, "hk")), PROOF_TIMEOUT);
+    let other =
+        lablink_core::ssh::prove_host_key(&pinned(d, port, &pubkey(d, "other")), PROOF_TIMEOUT);
+    assert_eq!(held, lablink_core::ssh::KeyProof::Proven);
     assert!(
-        matches!(other, lablink_ssh::KeyProof::Refused(_)),
+        matches!(other, lablink_core::ssh::KeyProof::Refused(_)),
         "{other:?}"
     );
     assert_no_auth(d, "dev");
@@ -304,7 +306,7 @@ fn copy_id_refuses_a_changed_host_key_before_authentication() {
     let (_server, port) = sshd(d, "impostor", "impostor", "PasswordAuthentication yes\n");
     let mut t = pinned(d, port, &pubkey(d, "real"));
     t.options.insert("BatchMode".into(), "yes".into());
-    let args = lablink_ssh::copy_id_args(&t, &d.join("client.pub")).unwrap();
+    let args = lablink_core::ssh::copy_id_args(&t, &d.join("client.pub")).unwrap();
     // Some ssh-copy-id versions use $HOME/.ssh for their temporary files.
     // Keep these in this test's directory, including on pristine systems.
     std::fs::create_dir(d.join(".ssh")).unwrap();
@@ -393,14 +395,15 @@ fn replayed_public_key_over_a_real_key_exchange_is_refused() {
             buf.drain(..ready);
         }
     });
-    let proof = lablink_ssh::prove_host_key(&pinned(d, port, &pubkey(d, "pinned")), PROOF_TIMEOUT);
+    let proof =
+        lablink_core::ssh::prove_host_key(&pinned(d, port, &pubkey(d, "pinned")), PROOF_TIMEOUT);
     let _ = mitm.join();
     assert!(
         swapped.load(std::sync::atomic::Ordering::SeqCst),
         "the MITM never saw the key"
     );
     assert!(
-        matches!(proof, lablink_ssh::KeyProof::Refused(_)),
+        matches!(proof, lablink_core::ssh::KeyProof::Refused(_)),
         "{proof:?}"
     );
     assert_no_auth(d, "mitm");
@@ -442,9 +445,9 @@ fn printed_text_and_exit_status_never_prove_possession() {
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
         );
         t.binary = fake.display().to_string();
-        let proof = lablink_ssh::prove_host_key(&t, std::time::Duration::from_secs(5));
+        let proof = lablink_core::ssh::prove_host_key(&t, std::time::Duration::from_secs(5));
         assert!(
-            matches!(proof, lablink_ssh::KeyProof::Inconclusive(_)),
+            matches!(proof, lablink_core::ssh::KeyProof::Inconclusive(_)),
             "{name}: {proof:?}"
         );
     }
@@ -482,7 +485,7 @@ fn key_proof_through_a_real_gateway() {
         .to_string();
     let gw_kh = d.join("gw_kh");
     std::fs::write(&gw_kh, format!("lablink.t.gw {}\n", pubkey(d, "gw_hk"))).unwrap();
-    let gw = lablink_ssh::Target {
+    let gw = lablink_core::ssh::Target {
         binary: "ssh".into(),
         ip: "127.0.0.1".into(),
         port: gw_port,
@@ -505,15 +508,19 @@ fn key_proof_through_a_real_gateway() {
     };
     let via = |key: &str| {
         let mut t = pinned(d, dev_port, key);
-        t.proxy_command = Some(lablink_ssh::proxy_command_through(&gw, true));
-        lablink_ssh::prove_host_key(&t, PROOF_TIMEOUT)
+        t.proxy_command = Some(lablink_core::ssh::proxy_command_through(&gw, true));
+        lablink_core::ssh::prove_host_key(&t, PROOF_TIMEOUT)
     };
     let held = via(&pubkey(d, "dev_hk"));
     let other = via(&pubkey(d, "other"));
     let gwlog = std::fs::read_to_string(d.join("gw.log")).unwrap_or_default();
-    assert_eq!(held, lablink_ssh::KeyProof::Proven, "gateway log: {gwlog}");
+    assert_eq!(
+        held,
+        lablink_core::ssh::KeyProof::Proven,
+        "gateway log: {gwlog}"
+    );
     assert!(
-        matches!(other, lablink_ssh::KeyProof::Refused(_)),
+        matches!(other, lablink_core::ssh::KeyProof::Refused(_)),
         "{other:?}"
     );
     assert!(gwlog.contains("Accepted publickey"), "{gwlog}");
@@ -563,7 +570,7 @@ fn forged_pre_kex_disconnect_is_never_a_key_proof() {
         "lablink.t.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n",
     )
     .unwrap();
-    let t = lablink_ssh::Target {
+    let t = lablink_core::ssh::Target {
         binary: "ssh".into(),
         ip: "127.0.0.1".into(),
         port,
@@ -575,10 +582,10 @@ fn forged_pre_kex_disconnect_is_never_a_key_proof() {
         options: Default::default(),
         proxy_command: None,
     };
-    let proof = lablink_ssh::prove_host_key(&t, PROOF_TIMEOUT);
+    let proof = lablink_core::ssh::prove_host_key(&t, PROOF_TIMEOUT);
     let _ = server.join();
     assert!(
-        matches!(proof, lablink_ssh::KeyProof::Inconclusive(_)),
+        matches!(proof, lablink_core::ssh::KeyProof::Inconclusive(_)),
         "{proof:?}"
     );
 }
@@ -640,7 +647,7 @@ fn forged_kexinit_offer_is_never_a_key_proof() {
         "lablink.t.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n",
     )
     .unwrap();
-    let t = lablink_ssh::Target {
+    let t = lablink_core::ssh::Target {
         binary: "ssh".into(),
         ip: "127.0.0.1".into(),
         port,
@@ -652,10 +659,10 @@ fn forged_kexinit_offer_is_never_a_key_proof() {
         options: Default::default(),
         proxy_command: None,
     };
-    let proof = lablink_ssh::prove_host_key(&t, PROOF_TIMEOUT);
+    let proof = lablink_core::ssh::prove_host_key(&t, PROOF_TIMEOUT);
     let _ = server.join();
     assert!(
-        matches!(proof, lablink_ssh::KeyProof::Inconclusive(_)),
+        matches!(proof, lablink_core::ssh::KeyProof::Inconclusive(_)),
         "{proof:?}"
     );
 }
@@ -691,8 +698,8 @@ fn a_partial_pin_with_another_algorithm_order_still_proves() {
         "ecdsa-sha2-nistp256,ssh-ed25519".into(),
     );
     assert_eq!(
-        lablink_ssh::prove_host_key(&t, PROOF_TIMEOUT),
-        lablink_ssh::KeyProof::Proven
+        lablink_core::ssh::prove_host_key(&t, PROOF_TIMEOUT),
+        lablink_core::ssh::KeyProof::Proven
     );
     // A pin file without this device: never run, never a verdict.
     std::fs::write(
@@ -701,8 +708,8 @@ fn a_partial_pin_with_another_algorithm_order_still_proves() {
     )
     .unwrap();
     assert!(matches!(
-        lablink_ssh::prove_host_key(&t, PROOF_TIMEOUT),
-        lablink_ssh::KeyProof::Inconclusive(_)
+        lablink_core::ssh::prove_host_key(&t, PROOF_TIMEOUT),
+        lablink_core::ssh::KeyProof::Inconclusive(_)
     ));
     assert_no_auth(d, "dev");
 }
@@ -749,14 +756,15 @@ fn a_hostile_client_config_cannot_vouch_for_a_key() {
     for c in configs {
         cfg.write(&c);
         let impostor =
-            lablink_ssh::prove_host_key(&pinned(d, port, &pubkey(d, "other")), PROOF_TIMEOUT);
-        let real = lablink_ssh::prove_host_key(&pinned(d, port, &pubkey(d, "hk")), PROOF_TIMEOUT);
+            lablink_core::ssh::prove_host_key(&pinned(d, port, &pubkey(d, "other")), PROOF_TIMEOUT);
+        let real =
+            lablink_core::ssh::prove_host_key(&pinned(d, port, &pubkey(d, "hk")), PROOF_TIMEOUT);
         cfg.remove();
         assert!(
-            !matches!(impostor, lablink_ssh::KeyProof::Proven),
+            !matches!(impostor, lablink_core::ssh::KeyProof::Proven),
             "{impostor:?} with {c}"
         );
-        assert_eq!(real, lablink_ssh::KeyProof::Proven, "with {c}");
+        assert_eq!(real, lablink_core::ssh::KeyProof::Proven, "with {c}");
     }
 }
 
@@ -851,7 +859,7 @@ fn config_text_cannot_turn_a_failed_proof_into_a_security_stop() {
     cfg.write(
         "Match exec \"echo 'ssh_dispatch_run_fatal: Connection to UNKNOWN port 65535: incorrect signature' >&2; true\"\n",
     );
-    let proof = lablink_ssh::prove_host_key(
+    let proof = lablink_core::ssh::prove_host_key(
         &pinned(
             dir.path(),
             port,
@@ -862,7 +870,7 @@ fn config_text_cannot_turn_a_failed_proof_into_a_security_stop() {
     cfg.remove();
     let _ = server.join();
     assert!(
-        matches!(proof, lablink_ssh::KeyProof::Inconclusive(_)),
+        matches!(proof, lablink_core::ssh::KeyProof::Inconclusive(_)),
         "{proof:?}"
     );
 }
@@ -889,7 +897,7 @@ fn penalties_off() -> &'static str {
 /// file, in either direction.
 #[test]
 fn scp_copies_through_the_pin_and_never_to_an_impostor() {
-    use lablink_ssh::ScpPath::{Local, Remote};
+    use lablink_core::ssh::ScpPath::{Local, Remote};
     let _config = shared_ssh_config();
     if !have_openssh_server() || !have("scp") {
         eprintln!("SKIP: scp and OpenSSH server required");
@@ -928,12 +936,12 @@ fn scp_copies_through_the_pin_and_never_to_an_impostor() {
     std::fs::write(local.join("a.txt"), "alpha\n").unwrap();
     std::fs::write(local.join("b c:d.txt"), "beta\n").unwrap();
     std::fs::write(local.join("tree/inner/deep.bin"), [0u8, 1, 255]).unwrap();
-    let scp = |t: &lablink_ssh::Target,
+    let scp = |t: &lablink_core::ssh::Target,
                flags: &[&str],
-               src: Vec<lablink_ssh::ScpPath>,
-               dst: lablink_ssh::ScpPath| {
+               src: Vec<lablink_core::ssh::ScpPath>,
+               dst: lablink_core::ssh::ScpPath| {
         let flags: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
-        let args = lablink_ssh::scp_args(t, &flags, &src, &dst).unwrap();
+        let args = lablink_core::ssh::scp_args(t, &flags, &src, &dst).unwrap();
         Command::new("scp").args(&args).output().unwrap()
     };
     let ok = |o: std::process::Output| {

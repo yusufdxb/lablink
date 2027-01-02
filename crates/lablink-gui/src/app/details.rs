@@ -509,7 +509,7 @@ impl App {
                 );
             }
             Some(Ok(r)) => {
-                let why = lablink_ssh::classify_ssh_failure(&r.stderr);
+                let why = lablink_core::ssh::classify_ssh_failure(&r.stderr);
                 kit::notice(
                     ui,
                     Level::Bad,
@@ -522,7 +522,7 @@ impl App {
                     ),
                     false,
                 );
-                if matches!(why, lablink_ssh::SshFailure::AuthFailed { .. }) {
+                if matches!(why, lablink_core::ssh::SshFailure::AuthFailed { .. }) {
                     setup = ui.add(kit::button("Set up SSH login")).clicked();
                 }
             }

@@ -501,7 +501,7 @@ pub fn cmd_copy_id(
     } else {
         r.id.clone()
     };
-    let mut t = lablink_ssh::Target::from_resolve(&r)
+    let mut t = lablink_core::ssh::Target::from_resolve(&r)
         .map_err(|e| Fail::new(exit::IDENTITY_MISMATCH, "identity_mismatch", e))?;
     if r.host_key_alias.is_none() {
         return Err(Fail::new(
@@ -543,7 +543,7 @@ pub fn cmd_copy_id(
             }
         }
     };
-    let args = lablink_ssh::copy_id_args(&t, &pubkey)
+    let args = lablink_core::ssh::copy_id_args(&t, &pubkey)
         .map_err(|e| Fail::new(exit::REFUSED, "refused", e))?;
     let who = crate::login(&t);
     eprintln!(

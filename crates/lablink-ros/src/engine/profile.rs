@@ -175,7 +175,7 @@ pub(super) fn forget_script(spec: &EnvSpec) -> String {
             "cd /; pgrep -U \"$(id -u)\" -f -- '--name [r]os2-daemon --ros-domain-id {} ' >/dev/null && \
              timeout -k 2 10 bash --norc --noprofile -c {} >/dev/null 2>&1; echo {}\n",
             spec.domain,
-            lablink_ssh::shell_quote(&format!("{}exec ros2 daemon stop", env.tool_prelude())),
+            lablink_core::ssh::shell_quote(&format!("{}exec ros2 daemon stop", env.tool_prelude())),
             crate::script::END
         );
     }
@@ -184,7 +184,7 @@ pub(super) fn forget_script(spec: &EnvSpec) -> String {
          tr '\\0' ' ' < \"$d/cmdline\" 2>/dev/null | grep -q -- '--name [r]os2-daemon --ros-domain-id {} ' || continue; \
          timeout -k 2 10 bash --norc --noprofile -c {} >/dev/null 2>&1; break; done\necho {}\n",
         spec.domain,
-        lablink_ssh::shell_quote(&format!("{}exec ros2 daemon stop", env.tool_prelude())),
+        lablink_core::ssh::shell_quote(&format!("{}exec ros2 daemon stop", env.tool_prelude())),
         crate::script::END
     )
 }
@@ -232,7 +232,7 @@ pub fn learn_graph(here: &dyn Remote, store: &Store, p: &Profile) {
     };
     let script = format!(
         "{guard}cd /; timeout -k 2 12 bash --norc --noprofile -c {} >/dev/null 2>&1 </dev/null\necho {}\n",
-        lablink_ssh::shell_quote(&body),
+        lablink_core::ssh::shell_quote(&body),
         crate::script::END
     );
     let _ = here.run("", &script, Duration::from_secs(16));

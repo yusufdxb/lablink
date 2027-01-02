@@ -170,13 +170,13 @@ impl Engine<'_> {
                 let dropped = e
                     .split("; ")
                     .filter_map(|x| x.strip_prefix("robot: "))
-                    .any(lablink_ssh::dropped_before_login);
+                    .any(lablink_core::ssh::dropped_before_login);
                 tries += 1;
                 if !dropped || tries > 4 {
                     return Err(format!("the relay ended: {e}"));
                 }
                 drop(s);
-                std::thread::sleep(lablink_ssh::next_try(tries));
+                std::thread::sleep(lablink_core::ssh::next_try(tries));
                 s = start()?;
             }
             if t0.elapsed() > RELAY_START || self.cancelled() {
@@ -214,7 +214,7 @@ impl Engine<'_> {
         );
         let s = format!(
             "printf '%s' {} | timeout --foreground {} {engine} build -t {image} - 2>&1 | tail -n 5\n{engine} image inspect {image} >/dev/null 2>&1 && echo @@ok\n",
-            lablink_ssh::shell_quote(&plan::managed_dockerfile(&spec.distro)),
+            lablink_core::ssh::shell_quote(&plan::managed_dockerfile(&spec.distro)),
             BUILD_LIMIT.as_secs()
         );
         let out = self

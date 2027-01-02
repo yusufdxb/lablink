@@ -23,7 +23,7 @@
 use crate::probe::{BoxFut, Prober};
 use lablink_core::config::DeviceConfig;
 use lablink_core::model::ServiceState;
-use lablink_ssh::Target;
+use lablink_core::ssh::Target;
 use std::sync::Arc;
 use std::time::Duration;
 
