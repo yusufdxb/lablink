@@ -161,24 +161,6 @@ pub(super) fn tailscale_address(ip: IpAddr) -> bool {
         }
 }
 
-/// Forget what is only true while a device is being checked.
-pub(super) fn park(d: &mut Device) {
-    d.net.reset();
-    d.port.reset();
-    d.auth = AuthState::Unknown;
-    d.latency_ms = None;
-    if d.identity != IdentityState::Mismatch {
-        d.identity = IdentityState::Unknown;
-    }
-    d.identity_ip = None;
-    d.auth_ip = None;
-    d.port_opened = false;
-    d.auth_recheck = true;
-    for s in &mut d.services {
-        s.state = ServiceState::Unknown;
-    }
-}
-
 pub fn usable_address(ip: IpAddr) -> bool {
     if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
         return false;

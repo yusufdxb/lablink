@@ -441,9 +441,7 @@ async fn netlink_task(state: Arc<State>, netchange: Arc<Notify>) {
                             wake.extend(reg.observe(&o, "neighbor", None, now));
                         }
                     }
-                    NetEvent::Address { .. } | NetEvent::Link { .. } | NetEvent::DefaultRoute => {
-                        changed = true
-                    }
+                    NetEvent::Changed => changed = true,
                     NetEvent::Overrun => {
                         inc(&state.metrics.netlink_overruns);
                         changed = true;

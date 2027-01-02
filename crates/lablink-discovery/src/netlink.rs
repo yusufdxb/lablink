@@ -121,19 +121,8 @@ pub enum NetEvent {
         neighbor: Neighbor,
         deleted: bool,
     },
-    Address {
-        ifindex: u32,
-        addr: IpNet,
-        deleted: bool,
-    },
-    Link {
-        ifindex: u32,
-        name: Option<String>,
-        up: bool,
-        deleted: bool,
-    },
-    /// The default route changed (reported on macOS only).
-    DefaultRoute,
+    /// An address, a link or (reported on macOS only) the default route.
+    Changed,
     /// The kernel dropped notifications (ENOBUFS): consumers must re-dump.
     Overrun,
 }
@@ -358,17 +347,7 @@ fn to_events(msgs: Vec<Msg>) -> Vec<NetEvent> {
                 neighbor: n,
                 deleted,
             }),
-            Msg::Addr(ifindex, addr, deleted) => Some(NetEvent::Address {
-                ifindex,
-                addr,
-                deleted,
-            }),
-            Msg::Link(i, deleted) => Some(NetEvent::Link {
-                ifindex: i.index,
-                name: (!i.name.is_empty()).then_some(i.name),
-                up: i.up,
-                deleted,
-            }),
+            Msg::Addr(..) | Msg::Link(..) => Some(NetEvent::Changed),
             _ => None,
         })
         .collect()

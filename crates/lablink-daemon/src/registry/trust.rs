@@ -754,7 +754,7 @@ pub fn host_key_alias(site: &str, name: &str) -> String {
     format!("{ALIAS_PREFIX}{site}.{name}")
 }
 
-fn key_views(keys: &[HostKey]) -> Vec<KeyView> {
+pub fn key_views(keys: &[HostKey]) -> Vec<KeyView> {
     keys.iter()
         .map(|k| KeyView {
             key_type: k.key_type.clone(),

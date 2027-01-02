@@ -246,12 +246,7 @@ impl Registry {
         let name = self.require(name)?;
         let d = &self.devices[&name];
         let status = self.status(&name, now).expect("exists");
-        let key_view = |p: &PinnedKey| KeyView {
-            key_type: p.key_type.clone(),
-            fingerprint: p.fingerprint.clone(),
-            source: Some(p.source.clone()),
-        };
-        let mut pinned: Vec<KeyView> = d.rec.pinned.iter().map(key_view).collect();
+        let mut pinned = self.pinned_view(&name);
         for f in &d.cfg.host_key_fingerprints {
             if !pinned.iter().any(|k| &k.fingerprint == f) {
                 pinned.push(KeyView {
@@ -305,15 +300,7 @@ impl Registry {
                 .chain(d.rec.learned_macs.iter().cloned())
                 .collect(),
             pinned_keys: pinned,
-            observed_keys: d
-                .observed_keys
-                .iter()
-                .map(|k| KeyView {
-                    key_type: k.key_type.clone(),
-                    fingerprint: k.fingerprint.clone(),
-                    source: None,
-                })
-                .collect(),
+            observed_keys: key_views(&d.observed_keys),
             expected_ips: d.cfg.expected_ips.clone(),
             addresses,
             identity_signal: d.identity_signal.map(|s| s.as_str().to_string()),

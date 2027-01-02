@@ -73,10 +73,10 @@ pub use device::{
     ProbeReport, UserKnown,
 };
 pub use discovery::usable_address;
-pub use trust::host_key_alias;
+pub use trust::{host_key_alias, key_views};
 
 use device::{MAX_LOCAL_CANDIDATES, RELEASED_RECHECK_MS};
-use discovery::{park, private_address, tailscale_address, touch_address};
+use discovery::{private_address, tailscale_address, touch_address};
 use tailnet::{TailnetView, TAILNET_CHECK_INTERVAL_S};
 
 /// The registry.

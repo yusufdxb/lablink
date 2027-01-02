@@ -334,6 +334,16 @@ fn recover(
     }
 }
 
+/// `ts_ms, device, kind, message`
+fn event(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEvent> {
+    Ok(HistoryEvent {
+        ts_ms: r.get::<_, i64>(0)? as u64,
+        device: r.get(1)?,
+        kind: r.get(2)?,
+        message: r.get(3)?,
+    })
+}
+
 impl Store {
     /// Open (or create) the cache, recovering from corruption.
     pub fn open(path: &Path, retention: u32) -> Result<(Self, OpenNote), String> {
@@ -417,51 +427,26 @@ impl Store {
     /// Load everything needed to restore the registry.
     pub fn load(&self, recent_events: u32) -> Result<Loaded, String> {
         let e = |e: rusqlite::Error| e.to_string();
-        let mut out = Loaded::default();
-        let mut s = self
-            .conn
-            .prepare("SELECT name, data FROM devices ORDER BY name")
-            .map_err(e)?;
-        out.devices = s
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(e)?
-            .filter_map(Result::ok)
-            .collect();
-        let mut s = self
-            .conn
-            .prepare("SELECT key, value FROM meta WHERE key <> 'schema_version'")
-            .map_err(e)?;
-        out.meta = s
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(e)?
-            .filter_map(Result::ok)
-            .collect();
-        let mut s = self
-            .conn
-            .prepare("SELECT ip, data FROM discovered")
-            .map_err(e)?;
-        out.discovered = s
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(e)?
-            .filter_map(Result::ok)
-            .collect();
+        let pairs = |sql: &str| -> Result<Vec<(String, String)>, String> {
+            let mut s = self.conn.prepare(sql).map_err(e)?;
+            let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+            Ok(rows.filter_map(Result::ok).collect())
+        };
         let mut s = self
             .conn
             .prepare("SELECT ts_ms, device, kind, message FROM (SELECT * FROM events ORDER BY id DESC LIMIT ?1) ORDER BY id ASC")
             .map_err(e)?;
-        out.events = s
-            .query_map(params![recent_events], |r| {
-                Ok(HistoryEvent {
-                    ts_ms: r.get::<_, i64>(0)? as u64,
-                    device: r.get(1)?,
-                    kind: r.get(2)?,
-                    message: r.get(3)?,
-                })
-            })
+        let events = s
+            .query_map(params![recent_events], event)
             .map_err(e)?
             .filter_map(Result::ok)
             .collect();
-        Ok(out)
+        Ok(Loaded {
+            devices: pairs("SELECT name, data FROM devices ORDER BY name")?,
+            meta: pairs("SELECT key, value FROM meta WHERE key <> 'schema_version'")?,
+            discovered: pairs("SELECT ip, data FROM discovered")?,
+            events,
+        })
     }
 
     /// Write one batch in a single transaction and enforce event retention.
@@ -527,14 +512,6 @@ impl Store {
     /// History query straight from disk (for limits beyond the in-memory ring).
     pub fn history(&self, device: Option<&str>, limit: u32) -> Result<Vec<HistoryEvent>, String> {
         let e = |e: rusqlite::Error| e.to_string();
-        let map = |r: &rusqlite::Row<'_>| {
-            Ok(HistoryEvent {
-                ts_ms: r.get::<_, i64>(0)? as u64,
-                device: r.get(1)?,
-                kind: r.get(2)?,
-                message: r.get(3)?,
-            })
-        };
         let mut v: Vec<HistoryEvent> = match device {
             Some(d) => {
                 // Events from before sites name the device without its site.
@@ -543,7 +520,7 @@ impl Store {
                     .conn
                     .prepare("SELECT ts_ms, device, kind, message FROM events WHERE device IN (?1, ?2) ORDER BY id DESC LIMIT ?3")
                     .map_err(e)?;
-                let rows = s.query_map(params![d, legacy, limit], map).map_err(e)?;
+                let rows = s.query_map(params![d, legacy, limit], event).map_err(e)?;
                 rows.filter_map(Result::ok).collect()
             }
             None => {
@@ -553,7 +530,7 @@ impl Store {
                         "SELECT ts_ms, device, kind, message FROM events ORDER BY id DESC LIMIT ?1",
                     )
                     .map_err(e)?;
-                let rows = s.query_map(params![limit], map).map_err(e)?;
+                let rows = s.query_map(params![limit], event).map_err(e)?;
                 rows.filter_map(Result::ok).collect()
             }
         };

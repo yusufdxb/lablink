@@ -272,36 +272,6 @@ impl Prober for RealProber {
     }
 
     fn exec(&self, target: Target, command: String, timeout: Duration) -> BoxFut<'_, ExecOutcome> {
-        self.exec_impl(target, command, timeout)
-    }
-
-    fn net_snapshot(&self) -> BoxFut<'_, Option<Snapshot>> {
-        Box::pin(async move {
-            match lablink_discovery::netlink::snapshot_async(Duration::from_secs(3)).await {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    tracing::warn!(error = %e, "netlink snapshot failed");
-                    None
-                }
-            }
-        })
-    }
-}
-
-impl RealProber {
-    fn no_mux_unless_allowed(&self, mut target: Target) -> Target {
-        if !self.reuse_control_master {
-            target.options.insert("ControlPath".into(), "none".into());
-        }
-        target
-    }
-
-    fn exec_impl(
-        &self,
-        target: Target,
-        command: String,
-        timeout: Duration,
-    ) -> BoxFut<'_, ExecOutcome> {
         let target = self.no_mux_unless_allowed(target);
         Box::pin(async move {
             let Ok(_slot) = self.ssh_slots.acquire().await else {
@@ -336,6 +306,27 @@ impl RealProber {
                 },
             }
         })
+    }
+
+    fn net_snapshot(&self) -> BoxFut<'_, Option<Snapshot>> {
+        Box::pin(async move {
+            match lablink_discovery::netlink::snapshot_async(Duration::from_secs(3)).await {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    tracing::warn!(error = %e, "netlink snapshot failed");
+                    None
+                }
+            }
+        })
+    }
+}
+
+impl RealProber {
+    fn no_mux_unless_allowed(&self, mut target: Target) -> Target {
+        if !self.reuse_control_master {
+            target.options.insert("ControlPath".into(), "none".into());
+        }
+        target
     }
 }
 

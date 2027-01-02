@@ -300,15 +300,7 @@ async fn dispatch(state: &Arc<State>, req: Request) -> Result<serde_json::Value,
         Request::Discover { scan_cidr } => {
             if let Some(c) = &scan_cidr {
                 // Fail fast with a precise reason before queueing.
-                if let Err(r) = crate::discovery::check_one_time(state, c) {
-                    tracing::warn!(cidr = %c, reason = %r, "one-time active scan refused");
-                    state.reg().event(
-                        None,
-                        "scan_refused",
-                        format!("one-time scan of {c} refused: {r}"),
-                    );
-                    return Err(ApiError::new(ErrorCode::Refused, r.to_string()));
-                }
+                crate::discovery::check_one_time(state, c)?;
             }
             let (tx, rx) = oneshot::channel();
             state
@@ -367,14 +359,7 @@ async fn dispatch(state: &Arc<State>, req: Request) -> Result<serde_json::Value,
                         device: name.clone(),
                         ip: ip.to_string(),
                         action: "preview".into(),
-                        scanned: keys
-                            .iter()
-                            .map(|k| lablink_core::model::KeyView {
-                                key_type: k.key_type.clone(),
-                                fingerprint: k.fingerprint.clone(),
-                                source: None,
-                            })
-                            .collect(),
+                        scanned: crate::registry::key_views(&keys),
                         pinned_before: reg.pinned_view(&name),
                         pinned_now: reg.pinned_view(&name),
                     })
